@@ -1,0 +1,1032 @@
+<!--
+  Terrain + fog prototype for ticket 41 (terrain rendering). Documentation only, not engine code.
+  Decisions it implements (issues/41-terrain-rendering-prototype.md, Answer):
+    one block height for every Blocking cell, face-only geometry (a face wherever the neighbour has no block drawn),
+    64x64 chunk meshes rebuilt only when dirty (border changes dirty the neighbour chunk too),
+    fog amount k per cell (unexplored 1, explored DIM, visible 0), colour = mix(lit, VOID, k),
+    bilinear fog per chunk (66x66 RG8 texture: prev k, new k, 1-texel border), lerped by the view t,
+    uploaded only for on-screen chunks, a sun shadow map fitted to the view and snapped to texels,
+    units clipped below world Y = 0.
+  Still to tune here: block height, DIM, side light, shadow bias / normal bias, seams, fog fade time.
+  Also tries ticket 40's death look: the fill drains first, then a 1 s wait, then the unit sinks with one optional low-fi effect.
+  Units mix three shapes (cube, stretched pyramid, ball) to check the fill and the effects on each.
+  The sim is faked: sight discs with brute-force Line of sight (ticket 25's rule) build a Terrain memory typed array.
+  URL: ?n=1024 sets the map size (n x n cells).
+-->
+<title>Terrain Prototype</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --void: #141518;
+    --panel: #1d1f23ee;
+    --field: #0e0f11;
+    --line: #34373d;
+    --fg: #e6e3dc;
+    --muted: #8e9198;
+    --accent: #e0352b;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--void); color: var(--fg); font-family: var(--sans); overflow: hidden; }
+  #view { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+  .panel {
+    position: absolute;
+    left: calc(16px + env(safe-area-inset-left, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: min(300px, calc(100% - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height: calc(100% - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 12px 16px;
+    backdrop-filter: blur(6px);
+    box-sizing: border-box;
+  }
+  .panel summary { cursor: pointer; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; list-style: none; display: flex; justify-content: space-between; }
+  .panel summary::after { content: "–"; color: var(--muted); }
+  .panel:not([open]) summary::after { content: "+"; }
+  .body { display: grid; gap: 14px; padding-top: 12px; }
+  fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+  [hidden] { display: none !important; }
+  legend { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); padding: 0 0 6px; border-bottom: 1px solid var(--line); width: 100%; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; }
+  .row label { font-size: 12px; }
+  .row input[type=number] {
+    width: 76px; font: 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right;
+    color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px;
+  }
+  .row select { font: 12px var(--mono); color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; }
+  .row input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .actions button {
+    flex: 1 1 40%; font: 500 12px var(--sans); color: var(--fg);
+    background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 6px 0; cursor: pointer;
+  }
+  .actions button[aria-pressed=true] { border-color: var(--fg); background: #ffffff10; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #stats { font: 11px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; min-width: 0; font-variant-numeric: tabular-nums; }
+  .hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  #dump { width: 100%; min-height: 100px; font: 11px var(--mono); background: var(--field); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; box-sizing: border-box; }
+</style>
+
+<canvas id="view" tabindex="0"></canvas>
+
+<details class="panel" id="panel" open>
+  <summary>Terrain (ticket 41)</summary>
+  <div class="body">
+    <div class="hint">WASD / arrows pan, wheel zoom, Q / E rotate.</div>
+    <div id="controls" class="body" style="padding:0"></div>
+    <div class="actions">
+      <button id="pause" type="button" aria-pressed="false">Pause ticks</button>
+      <button id="sink" type="button">Sink a unit</button>
+      <button id="resetUnits" type="button">Reset units</button>
+      <button id="exploreAll" type="button">Explore whole map</button>
+      <button id="copy" type="button">Copy values</button>
+    </div>
+    <div id="stats" aria-live="off"></div>
+    <textarea id="dump" readonly hidden aria-label="Current values"></textarea>
+  </div>
+</details>
+
+<script src="https://cdn.jsdelivr.net/npm/babylonjs@7.0.0/babylon.js"></script>
+<script>
+(function () {
+  // ---- Parameters (group, key, label, slider min, slider max, step, default)
+  const PARAMS = [
+    ['Blocks', 'blockH',     'Block height',                         0.2,  1.5,   0.01,    1.0],
+    ['Blocks', 'floorTone',  'Floor brightness',                     0.2,  2.5,   0.01,    0.8],
+    ['Blocks', 'blockTone',  'Block brightness',                     0.2,  2.5,   0.01,    1.2],
+    ['Blocks', 'sideLight',  'Side light (+ left faces, − right faces)', -1, 1,   0.01,    0.1],
+    ['Fog',    'dim',        'DIM: explored fog amount (0 = as visible, 1 = void)', 0, 1, 0.01, 0.5],
+    ['Fog',    'fadeMs',     'Fog fade time (ms, at most one tick = 41 as decided)', 0, 2000, 10, 600],
+    ['Shadow', 'shadowStr',  'Shadow strength',                      0,    1,     0.01,    0.45],
+    ['Shadow', 'bias',       'Shadow bias',                          0,    0.003, 0.00001, 0.00005],
+    ['Shadow', 'normalBias', 'Shadow normal bias',                   0,    0.05,  0.0005,  0],
+    ['Death',  'drainMs',    'Fill drains (ms)',                     0,    2000,  10,      500],
+    ['Death',  'sinkMs',     'Then sinks (ms)',                      200,  4000,  10,      1500],
+    ['Death',  'sinkCurve',  'Sink curve (y = −kⁿ: 1 linear, higher = slower start, faster end)', 1, 4, 0.1, 2],
+    ['Sim',    'tickRate',   'Ticks per second',                     1,    20,    1,       5],
+  ];
+  const v = {}, inputs = {};
+  const controls = document.getElementById('controls');
+  let fs = null, group = null;
+  const groups = {};
+  const onParam = {};
+  PARAMS.forEach(([g, key, label, min, max, step, def]) => {
+    if (g !== group) {
+      group = g; fs = document.createElement('fieldset');
+      const lg = document.createElement('legend'); lg.textContent = g; fs.appendChild(lg);
+      controls.appendChild(fs);
+      groups[g] = fs;
+    }
+    const row = document.createElement('div'); row.className = 'row';
+    const id = 'p_' + key;
+    row.innerHTML = `<label for="${id}_n">${label}</label>
+      <input id="${id}_n" type="number" step="any" value="${def}" inputmode="decimal">
+      <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${def}" aria-label="${label}">`;
+    fs.appendChild(row);
+    const range = row.querySelector('input[type=range]'), num = row.querySelector('input[type=number]');
+    const set = (x, from) => {
+      if (!Number.isFinite(x)) return;
+      v[key] = x;
+      if (from !== range) range.value = x;
+      if (from !== num) num.value = +x.toFixed(6);
+      if (onParam[key]) onParam[key]();
+    };
+    range.addEventListener('input', () => set(Number(range.value), range));
+    num.addEventListener('input', () => { if (num.value !== '') set(Number(num.value), num); });
+    num.addEventListener('change', () => { if (num.value === '') num.value = v[key]; });
+    v[key] = def;
+    inputs[key] = { set, def };
+  });
+  // Death effect: a choice, not a number
+  {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<label for="deathFx">Death effect</label>
+      <select id="deathFx"><option value="none">None (sink only)</option><option value="fade">Fade out (no sink)</option><option value="glow" selected>Glow outline</option><option value="dissolve">Dissolve (dither)</option><option value="grey">Grey out</option><option value="greyFloor">Grey out to lit floor</option><option value="ripple">Ripple rings</option><option value="cracks">Floor cracks</option><option value="scorch">Scorch mark</option><option value="dust">Dust ring</option><option value="beam">Light beam</option></select>`;
+    groups.Death.appendChild(row);
+    const sel = row.querySelector('select');
+    v.deathFx = sel.value;
+    sel.addEventListener('change', () => { v.deathFx = sel.value; });
+    inputs.deathFx = { set(x) { sel.value = x; v.deathFx = sel.value; }, def: 'glow' };
+  }
+
+  // ---- Map: 1 cell = 1 world unit, cell (x, z) spans [x, x+1) x [z, z+1). height 1 = Blocking.
+  const N = Math.max(64, Math.min(4096, parseInt(new URLSearchParams(location.search).get('n'), 10) || 1024));
+  const W = N, D = N, C = W >> 1;
+  const height = new Uint8Array(W * D);
+  let seed = 41;
+  const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const setBlock = (x, z, h) => { if (x >= 0 && z >= 0 && x < W && z < D) height[z * W + x] = h; };
+  for (let k = 0; k < W * D / 180; k++) {            // scattered blobs
+    const w = 1 + (rnd() * 8 | 0), d = 1 + (rnd() * 8 | 0), x0 = rnd() * (W - w) | 0, z0 = rnd() * (D - d) | 0;
+    for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) setBlock(x, z, 1);
+  }
+  for (let k = 0; k < W * D / 2500; k++) {           // long lines with gaps, room-like
+    const len = 8 + (rnd() * 52 | 0), th = 1 + (rnd() * 2 | 0), horiz = rnd() < 0.5;
+    const x0 = rnd() * W | 0, z0 = rnd() * D | 0;
+    for (let s = 0; s < len; s++) {
+      if (rnd() < 0.08) { s += 1 + (rnd() * 2 | 0); continue; }
+      for (let t = 0; t < th; t++) horiz ? setBlock(x0 + s, z0 + t, 1) : setBlock(x0 + t, z0 + s, 1);
+    }
+  }
+  // Start area: cleared, then fixed test features
+  for (let z = C - 15; z < C + 15; z++) for (let x = C - 15; x < C + 15; x++) setBlock(x, z, 0);
+  for (let x = C - 12; x <= C + 12; x++) { setBlock(x, C + 5, 1); setBlock(x, C + 7, 1); } // 1-cell corridor at z = C+6
+  for (let x = C - 12; x <= C + 12; x++) if (x !== C) setBlock(x, C - 6, 1);           // long face run (seams)
+  for (let z = C - 2; z <= C; z++) for (let x = C + 6; x <= C + 8; x++) setBlock(x, z, 1); // 3x3 block
+  setBlock(C - 6, C, 1);                                                                 // single block
+  setBlock(C - 9, C - 2, 1); setBlock(C - 8, C - 1, 1);                                  // corner contact
+
+  // ---- Fake faction view: Terrain memory (0 unexplored, 1 floor, 2 Blocking), visible mask, fog amounts k
+  const mem = new Uint8Array(W * D), vis = new Uint8Array(W * D);
+  const kPrev = new Uint8Array(W * D).fill(255), kNew = new Uint8Array(W * D).fill(255);
+  let visList = [];
+  // Cells whose shown k is still on its way from kPrev to kNew (fade time longer than a tick)
+  let fading = [];
+  const inFade = new Uint8Array(W * D);
+  const dimByte = () => Math.round(v.dim * 255);
+
+  // ---- Chunks
+  const CH = 64, NCX = Math.ceil(W / CH), NCZ = Math.ceil(D / CH);
+  const chunks = new Array(NCX * NCZ).fill(null);
+  const dirty = new Set();
+  function markDirty(x, z) {
+    const cx = (x / CH) | 0, cz = (z / CH) | 0;
+    dirty.add(cz * NCX + cx);
+    // faces depend on neighbours, so a border change also dirties the neighbouring chunk
+    if (x % CH === 0 && cx > 0) dirty.add(cz * NCX + cx - 1);
+    if (x % CH === CH - 1 && cx < NCX - 1) dirty.add(cz * NCX + cx + 1);
+    if (z % CH === 0 && cz > 0) dirty.add((cz - 1) * NCX + cx);
+    if (z % CH === CH - 1 && cz < NCZ - 1) dirty.add((cz + 1) * NCX + cx);
+  }
+
+  // ---- Engine, scene, camera
+  const canvas = document.getElementById('view');
+  const engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+  const scene = new BABYLON.Scene(engine);
+  const VOID = BABYLON.Color3.FromHexString('#141518');
+  scene.clearColor = new BABYLON.Color4(VOID.r, VOID.g, VOID.b, 1);
+  scene.skipPointerMovePicking = true;
+
+  const ALPHA0 = -3 * Math.PI / 4;
+  const cam = new BABYLON.ArcRotateCamera('cam', ALPHA0, Math.acos(1 / Math.sqrt(3)), 300, new BABYLON.Vector3(C, 0, C), scene);
+  cam.mode = BABYLON.Camera.ORTHOGRAPHIC_CAMERA;
+  cam.minZ = 1; cam.maxZ = 1000;
+  let cellsVisible = 24;
+  const ZOOM_MIN = 6, ZOOM_MAX = 64;
+  function frame() {
+    const half = cellsVisible / 2;
+    const aspect = engine.getRenderHeight() / Math.max(1, engine.getRenderWidth());
+    cam.orthoLeft = -half; cam.orthoRight = half;
+    cam.orthoTop = half * aspect; cam.orthoBottom = -half * aspect;
+  }
+  frame();
+
+  // ---- Lights (values from ticket 27's chosen look)
+  const hemi = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+  hemi.intensity = 0.42;
+  hemi.diffuse = BABYLON.Color3.FromHexString('#c9ccd4');
+  hemi.groundColor = BABYLON.Color3.FromHexString('#1a1b1f');
+  hemi.specular = BABYLON.Color3.Black();
+  const sun = new BABYLON.DirectionalLight('sun', new BABYLON.Vector3(-0.35, -1, 0.55), scene);
+  sun.intensity = 0.55;
+  sun.specular = BABYLON.Color3.Black();
+  sun.autoUpdateExtends = false;
+  sun.autoCalcShadowZBounds = false;
+  sun.shadowOrthoScale = 0;
+  const SUN_ELEV = 35, SUN_AZ = 195;
+  // Horizontal camera-relative side light: separates the two visible block faces. Floor and tops face up, so it skips them.
+  const sideLight = new BABYLON.DirectionalLight('side', new BABYLON.Vector3(1, 0, 0), scene);
+  sideLight.specular = BABYLON.Color3.Black();
+  sideLight.diffuse = BABYLON.Color3.FromHexString('#c9ccd4');
+
+  const SHADOW_RES = 2048;
+  const shadows = new BABYLON.ShadowGenerator(SHADOW_RES, sun);
+  shadows.usePercentageCloserFiltering = true;
+  shadows.filteringQuality = BABYLON.ShadowGenerator.QUALITY_HIGH;
+  // A unit fading out (ticket 40 option) fades its shadow too: casters use mesh.visibility, dithered
+  shadows.transparencyShadow = true;
+  shadows.enableSoftTransparentShadow = true;
+
+  // ---- Terrain material: StandardMaterial + fog plugin, one material per chunk mesh (per-chunk fog texture)
+  const FLOOR_COLOR = BABYLON.Color3.FromHexString('#3a3d42'), BLOCK_COLOR = BABYLON.Color3.FromHexString('#43464c');
+  const FOG = { t: 1 };
+  class TerrainFogPlugin extends BABYLON.MaterialPluginBase {
+    constructor(material, chunk) {
+      super(material, 'TerrainFog', 200, { TFOG: false });
+      this.chunk = chunk;
+      this._enable(true);
+    }
+    prepareDefines(defines) { defines.TFOG = true; }
+    getClassName() { return 'TerrainFogPlugin'; }
+    getSamplers(samplers) { samplers.push('tfogTex'); }
+    getUniforms() {
+      return {
+        ubo: [{ name: 'tfogOrigin', size: 2, type: 'vec2' }, { name: 'tfogT', size: 1, type: 'float' }, { name: 'tfogVoid', size: 3, type: 'vec3' }],
+        fragment: `#ifdef TFOG
+          uniform vec2 tfogOrigin;
+          uniform float tfogT;
+          uniform vec3 tfogVoid;
+        #endif`,
+      };
+    }
+    bindForSubMesh(ubo) {
+      ubo.updateFloat2('tfogOrigin', this.chunk.cx * CH, this.chunk.cz * CH);
+      ubo.updateFloat('tfogT', FOG.t);
+      ubo.updateColor3('tfogVoid', VOID);
+      ubo.setTexture('tfogTex', this.chunk.fogTex);
+    }
+    getCustomCode(shaderType) {
+      if (shaderType !== 'fragment') return null;
+      return {
+        CUSTOM_FRAGMENT_DEFINITIONS: `#ifdef TFOG
+          uniform sampler2D tfogTex;
+        #endif`,
+        // Texel (tx, tz) holds cell (origin + t - 1), so its centre is at origin + t - 0.5.
+        // Faces sit on a cell boundary, nudged a hair into their own Blocking cell.
+        CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR: `#ifdef TFOG
+          vec2 tfogP = vPositionW.xz - normalW.xz * 0.01;
+          vec2 tfogK = texture2D(tfogTex, (tfogP - tfogOrigin + 1.0) / 66.0).rg;
+          color.rgb = mix(color.rgb, tfogVoid, mix(tfogK.r, tfogK.g, tfogT));
+        #endif`,
+      };
+    }
+  }
+  function terrainMat(name, chunk, base, tone) {
+    const m = new BABYLON.StandardMaterial(name, scene);
+    m.diffuseColor = base.scale(tone);
+    m.specularColor = BABYLON.Color3.Black();
+    m.plugin = new TerrainFogPlugin(m, chunk);
+    return m;
+  }
+
+  // ---- Chunk geometry: floor quads on explored floor, block tops + faces where the neighbour has no block drawn
+  const MAXQ = CH * CH * 5;
+  const P = new Float32Array(MAXQ * 12), NR = new Float32Array(MAXQ * 12), IX = new Uint32Array(MAXQ * 6);
+  let q = 0;
+  // corners a, b, c, d in order around the quad, n = outward normal
+  function quad(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, nx, ny, nz) {
+    const o = q * 12;
+    P[o] = ax; P[o + 1] = ay; P[o + 2] = az; P[o + 3] = bx; P[o + 4] = by; P[o + 5] = bz;
+    P[o + 6] = cx; P[o + 7] = cy; P[o + 8] = cz; P[o + 9] = dx; P[o + 10] = dy; P[o + 11] = dz;
+    for (let k = 0; k < 4; k++) { NR[o + k * 3] = nx; NR[o + k * 3 + 1] = ny; NR[o + k * 3 + 2] = nz; }
+    // Babylon front faces: cross(b - a, c - a) points against the normal
+    const ux = bx - ax, uy = by - ay, uz = bz - az, wx = cx - ax, wy = cy - ay, wz = cz - az;
+    const s = (uy * wz - uz * wy) * nx + (uz * wx - ux * wz) * ny + (ux * wy - uy * wx) * nz;
+    const i = q * 6, b = q * 4;
+    if (s < 0) { IX[i] = b; IX[i + 1] = b + 1; IX[i + 2] = b + 2; IX[i + 3] = b; IX[i + 4] = b + 2; IX[i + 5] = b + 3; }
+    else       { IX[i] = b; IX[i + 1] = b + 2; IX[i + 2] = b + 1; IX[i + 3] = b; IX[i + 4] = b + 3; IX[i + 5] = b + 2; }
+    q++;
+  }
+  const isBlock = (x, z) => x >= 0 && z >= 0 && x < W && z < D && mem[z * W + x] === 2;
+  function setGeometry(c, kind) {
+    let mesh = c[kind];
+    if (q === 0) { if (mesh) mesh.setEnabled(false); return; }
+    if (!mesh) {
+      mesh = c[kind] = new BABYLON.Mesh(`${kind}_${c.cx}_${c.cz}`, scene);
+      mesh.material = kind === 'floor' ? c.floorMat : c.blockMat;
+      mesh.receiveShadows = true;
+      mesh.isPickable = false;
+    }
+    const vd = new BABYLON.VertexData();
+    vd.positions = P.slice(0, q * 12);
+    vd.normals = NR.slice(0, q * 12);
+    vd.indices = IX.slice(0, q * 6);
+    vd.applyToMesh(mesh, false);
+    mesh.setEnabled(true);
+  }
+  function getChunk(id) {
+    let c = chunks[id];
+    if (c) return c;
+    c = chunks[id] = { cx: id % NCX, cz: (id / NCX) | 0, floor: null, block: null, fogVer: -1, fogData: new Uint8Array(66 * 66 * 2) };
+    c.fogTex = new BABYLON.RawTexture(c.fogData, 66, 66, BABYLON.Constants.TEXTUREFORMAT_RG, scene, false, false,
+      BABYLON.Texture.BILINEAR_SAMPLINGMODE, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE);
+    c.fogTex.wrapU = c.fogTex.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    c.floorMat = terrainMat('floorMat', c, FLOOR_COLOR, v.floorTone);
+    // A unit's inner base face (part of ticket 27's fill surface, seen through the empty part) lies exactly
+    // on the floor at Y = 0. Push the floor back in depth so the unit wins instead of z-fighting.
+    c.floorMat.zOffset = 1;
+    c.floorMat.zOffsetUnits = 4;
+    c.blockMat = terrainMat('blockMat', c, BLOCK_COLOR, v.blockTone);
+    return c;
+  }
+  function buildChunk(c) {
+    const x0 = c.cx * CH, z0 = c.cz * CH, x1 = Math.min(x0 + CH, W), z1 = Math.min(z0 + CH, D), h = v.blockH;
+    q = 0;
+    for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++)
+      if (mem[z * W + x] === 1) quad(x, 0, z, x + 1, 0, z, x + 1, 0, z + 1, x, 0, z + 1, 0, 1, 0);
+    setGeometry(c, 'floor');
+    q = 0;
+    for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
+      if (mem[z * W + x] !== 2) continue;
+      quad(x, h, z, x + 1, h, z, x + 1, h, z + 1, x, h, z + 1, 0, 1, 0);
+      if (!isBlock(x - 1, z)) quad(x, 0, z, x, 0, z + 1, x, h, z + 1, x, h, z, -1, 0, 0);
+      if (!isBlock(x + 1, z)) quad(x + 1, 0, z, x + 1, 0, z + 1, x + 1, h, z + 1, x + 1, h, z, 1, 0, 0);
+      if (!isBlock(x, z - 1)) quad(x, 0, z, x + 1, 0, z, x + 1, h, z, x, h, z, 0, 0, -1);
+      if (!isBlock(x, z + 1)) quad(x, 0, z + 1, x + 1, 0, z + 1, x + 1, h, z + 1, x, h, z + 1, 0, 0, 1);
+    }
+    setGeometry(c, 'block');
+  }
+  const stats = { rebuildN: 0, rebuildMs: 0, rebuildMaxMs: 0, tickMs: 0, fullBuildMs: null, uploads: 0 };
+  function rebuildDirty() {
+    if (!dirty.size) return;
+    const t0 = performance.now();
+    dirty.forEach(id => buildChunk(getChunk(id)));
+    const ms = performance.now() - t0;
+    stats.rebuildN = dirty.size; stats.rebuildMs = ms; stats.rebuildMaxMs = Math.max(stats.rebuildMaxMs, ms);
+    dirty.clear();
+    return ms;
+  }
+  function rebuildAllBuilt() {
+    chunks.forEach((c, id) => { if (c) dirty.add(id); });
+    rebuildDirty();
+  }
+  // Fog texture: (prev k, new k) per texel, border texels from the neighbouring chunks, off-map = 1 (void)
+  let fogVer = 0;
+  function uploadFog(c) {
+    const d = c.fogData, x0 = c.cx * CH - 1, z0 = c.cz * CH - 1;
+    for (let tz = 0; tz < 66; tz++) {
+      const z = z0 + tz;
+      for (let tx = 0; tx < 66; tx++) {
+        const x = x0 + tx, o = (tz * 66 + tx) * 2;
+        if (x < 0 || z < 0 || x >= W || z >= D) { d[o] = 255; d[o + 1] = 255; }
+        else { const i = z * W + x; d[o] = kPrev[i]; d[o + 1] = kNew[i]; }
+      }
+    }
+    c.fogTex.update(d);
+    c.fogVer = fogVer;
+    stats.uploads++;
+  }
+
+  // ---- Units: the chosen flat look from ticket 27 (tone mode 2, see-through empty part), clipped below Y = 0,
+  // on three shapes (cube, stretched pyramid, ball), each inside the CollisionRadius circle
+  BABYLON.Effect.ShadersStore['unitVertexShader'] = `
+    precision highp float;
+    attribute vec3 position;
+    attribute vec3 normal;
+    uniform mat4 world;
+    uniform mat4 worldViewProjection;
+    varying vec3 vLocal;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    void main() {
+      vLocal = position;
+      vWorld = (world * vec4(position, 1.0)).xyz;
+      vNormalW = normalize(mat3(world) * normal);
+      gl_Position = worldViewProjection * vec4(position, 1.0);
+    }`;
+  // pass 0 = opaque filled part, pass 1 = blended see-through empty part
+  // NOTE: no semicolons in shader comments. Babylon's preprocessor splits on them.
+  BABYLON.Effect.ShadersStore['flatFragmentShader'] = `
+    #extension GL_OES_standard_derivatives : enable
+    precision highp float;
+    uniform float fillLevel, meshHeight, bodyBright, ambient, emptyBright, emptyOpacity, pass;
+    uniform float leftTone, rightTone, sideBlend, glow, dissolve;
+    uniform vec3 factionColor, emptyColor, lightDirW, viewDirW, screenRightW, glowColor, minColor;
+    varying vec3 vLocal;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    vec3 shade(vec3 N, vec3 base) {
+      float sx = dot(N, screenRightW);
+      float t = smoothstep(-sideBlend, sideBlend, sx);
+      float horiz = sqrt(max(1.0 - N.y * N.y, 0.0));
+      float d = max(dot(N, lightDirW), 0.0);
+      return base * mix(1.0, mix(leftTone, rightTone, t), horiz) * mix(ambient, 1.0, d);
+    }
+    // 4x4 ordered dither threshold in [0, 1)
+    float bayer2(vec2 a) { a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
+    float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
+    void main() {
+      // Nothing below ground is drawn (ticket 41), so a sinking corpse never shows through a void edge.
+      // The small epsilon keeps the unit's own base face, which sits exactly at Y = 0
+      if (vWorld.y < -0.001) discard;
+      // Dissolve (ticket 40 option): blocky 2-pixel dither, the share of dropped pixels grows with the sink
+      if (dissolve > 0.0 && bayer4(floor(gl_FragCoord.xy / 2.0)) < dissolve) discard;
+      vec3 N = normalize(vNormalW);
+      float h = vLocal.y / meshHeight;
+      float w = fwidth(h);
+      bool isBack = dot(N, viewDirW) < 0.0;
+      bool filled = fillLevel > 0.0 && h <= fillLevel;
+      float alpha = 1.0;
+      float edgeT = 0.0;
+      float capT = 1.0;
+      if (pass > 0.5) {
+        if (filled) discard;
+        if (isBack && fillLevel > 0.0) capT = smoothstep(fillLevel, fillLevel + w * 1.5, h);
+        if (isBack) N = -N;
+        alpha = emptyOpacity;
+      } else {
+        if (!filled) {
+          if (isBack || fillLevel <= 0.0 || h > fillLevel + w * 1.5) discard;
+          edgeT = smoothstep(fillLevel, fillLevel + w * 1.5, h);
+        }
+        if (isBack) N = vec3(0.0, 1.0, 0.0);
+      }
+      vec3 base = pass > 0.5 ? emptyColor * emptyBright : factionColor * bodyBright;
+      vec3 c = shade(N, base);
+      // Grey out to lit floor (ticket 40 option): the shell never goes darker than minColor
+      if (pass > 0.5) c = max(c, minColor);
+      if (edgeT > 0.0) c = mix(c, shade(vec3(0.0, 1.0, 0.0), base), edgeT);
+      if (capT < 1.0) {
+        vec3 capC = shade(vec3(0.0, 1.0, 0.0), factionColor * bodyBright);
+        alpha = mix(1.0, emptyOpacity, capT);
+        c = mix(capC, c * emptyOpacity, capT) / alpha;
+      }
+      // Death glow (ticket 40 option): a line about 2 pixels wide on the surface right where it meets the floor
+      float gw = max(fwidth(vWorld.y), 0.0001);
+      float band = glow * (1.0 - smoothstep(gw * 1.5, gw * 2.5, vWorld.y));
+      c = mix(c, glowColor, band);
+      alpha = max(alpha, band);
+      gl_FragColor = vec4(c, alpha);
+    }`;
+  const FLAT_U = ['fillLevel', 'meshHeight', 'bodyBright', 'ambient', 'emptyBright', 'emptyOpacity', 'pass',
+    'leftTone', 'rightTone', 'sideBlend', 'glow', 'dissolve', 'factionColor', 'emptyColor', 'lightDirW', 'viewDirW', 'screenRightW', 'glowColor', 'minColor'];
+  const FACTION = BABYLON.Color3.FromHexString('#9a86ec'), FILL0 = 0.6;
+  const GLOW = BABYLON.Color3.Lerp(FACTION, BABYLON.Color3.White(), 0.4);
+  const EMPTY = BABYLON.Color3.FromHexString('#e6e3dc');
+  // One material pair per unit: fill level, mesh height and glow differ per unit
+  const mkFlat = (name, pass, meshH) => {
+    const m = new BABYLON.ShaderMaterial(name, scene, { vertex: 'unit', fragment: 'flat' },
+      { attributes: ['position', 'normal'], uniforms: ['world', 'worldViewProjection'].concat(FLAT_U), needAlphaBlending: pass === 1 });
+    m.setFloat('pass', pass);
+    m.backFaceCulling = false;
+    const look = { fillLevel: FILL0, meshHeight: meshH, glow: 0, dissolve: 0, bodyBright: 1, ambient: 0.62, emptyBright: 0.9, emptyOpacity: 0.25, leftTone: 0.85, rightTone: 0.6, sideBlend: 0.5 };
+    Object.entries(look).forEach(([k, x]) => m.setFloat(k, x));
+    m.setColor3('factionColor', FACTION);
+    m.setColor3('emptyColor', EMPTY);
+    m.setColor3('glowColor', GLOW);
+    m.setColor3('minColor', BABYLON.Color3.Black());
+    if (pass === 1) { m.separateCullingPass = true; m.disableDepthWrite = true; }
+    return m;
+  };
+  const UNIT_R = 0.4, SIGHT = 8, DEATH_WAIT_MS = 1000;
+  // Shape sources, base at Y = 0, corners on the radius UNIT_R circle
+  function shapeSrc(kind) {
+    let m;
+    if (kind === 'cube') m = BABYLON.MeshBuilder.CreateBox('cube', { size: UNIT_R * Math.SQRT2 }, scene);
+    else if (kind === 'pyramid') {
+      m = BABYLON.MeshBuilder.CreateCylinder('pyramid', { height: 0.8, diameterTop: 0, diameterBottom: 2 * UNIT_R, tessellation: 4, cap: BABYLON.Mesh.CAP_START }, scene);
+      m.convertToFlatShadedMesh();
+    } else m = BABYLON.MeshBuilder.CreateSphere('ball', { diameter: 2 * UNIT_R, segments: 12 }, scene);
+    const bb = m.getBoundingInfo().boundingBox;
+    const h = bb.maximum.y - bb.minimum.y;
+    m.bakeTransformIntoVertices(BABYLON.Matrix.Translation(0, -bb.minimum.y, 0));
+    m.setEnabled(false);
+    return { mesh: m, h };
+  }
+  const SHAPES = ['cube', 'pyramid', 'ball'].map(shapeSrc);
+
+  // Death effects (options for ticket 40), one at a time, kept low-fi. Lines are drawn with a 1-pixel edge only.
+  // Glow outline, dissolve and grey out live in the unit shader. The rest are small meshes on the floor or above it.
+  BABYLON.Effect.ShadersStore['fxVertexShader'] = `
+    precision highp float;
+    attribute vec3 position;
+    attribute vec2 uv;
+    uniform mat4 worldViewProjection;
+    varying vec2 vP;
+    varying vec2 vUV;
+    void main() { vP = position.xz; vUV = uv; gl_Position = worldViewProjection * vec4(position, 1.0); }`;
+  // Ripple rings: up to three thin circles, radius and alpha per ring
+  BABYLON.Effect.ShadersStore['rippleFragmentShader'] = `
+    #extension GL_OES_standard_derivatives : enable
+    precision highp float;
+    uniform vec3 radii, alphas, color;
+    varying vec2 vP;
+    varying vec2 vUV;
+    void main() {
+      float d = length(vP), fw = fwidth(d);
+      vec3 r = abs(vec3(d) - radii);
+      vec3 l = alphas * (1.0 - smoothstep(fw * 0.5, fw * 1.5, r));
+      float a = max(l.x, max(l.y, l.z));
+      if (a <= 0.004) discard;
+      gl_FragColor = vec4(color, a);
+    }`;
+  // Scorch mark: a dark disc with a blocky jagged edge (14 sectors, each its own radius)
+  BABYLON.Effect.ShadersStore['scorchFragmentShader'] = `
+    #extension GL_OES_standard_derivatives : enable
+    precision highp float;
+    uniform float alpha, r0, seed;
+    varying vec2 vP;
+    varying vec2 vUV;
+    void main() {
+      float d = length(vP), fw = fwidth(d);
+      float sec = floor((atan(vP.y, vP.x) + 3.14159) / 6.28318 * 14.0);
+      float r = r0 * (0.8 + 0.25 * fract(sin(sec * 12.9898 + seed) * 43758.5453));
+      float a = alpha * (1.0 - smoothstep(r - fw, r, d));
+      if (a <= 0.004) discard;
+      gl_FragColor = vec4(0.0, 0.0, 0.0, a);
+    }`;
+  // Floor cracks: tapered ribbons, uv.x = distance along the crack (0..1), revealed up to grow
+  BABYLON.Effect.ShadersStore['crackFragmentShader'] = `
+    precision highp float;
+    uniform float grow, alpha;
+    uniform vec3 color;
+    varying vec2 vP;
+    varying vec2 vUV;
+    void main() {
+      if (vUV.x > grow || alpha <= 0.0) discard;
+      gl_FragColor = vec4(color, alpha);
+    }`;
+  const fxMat = (name, frag, uniforms, add) => {
+    const m = new BABYLON.ShaderMaterial(name, scene, { vertex: 'fx', fragment: frag },
+      { attributes: ['position', 'uv'], uniforms: ['worldViewProjection'].concat(uniforms), needAlphaBlending: true });
+    if (add) m.alphaMode = BABYLON.Engine.ALPHA_ADD;
+    m.disableDepthWrite = true; m.backFaceCulling = false;
+    return m;
+  };
+  const planeSrc = BABYLON.MeshBuilder.CreateGround('fxPlane', { width: 2 * UNIT_R + 0.6, height: 2 * UNIT_R + 0.6 }, scene);
+  planeSrc.setEnabled(false);
+  const hash = (a, b) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); };
+  function crackMesh(i) {
+    const pos = [], uvs = [], idx = [], W0 = 0.03, N = 5, SEGS = 3;
+    for (let c = 0; c < N; c++) {
+      let ang = (c + hash(i, c) * 0.6) / N * 2 * Math.PI;
+      const len = 0.3 + 0.25 * hash(c, i + 9);
+      const pts = [[Math.cos(ang) * UNIT_R * 0.75, Math.sin(ang) * UNIT_R * 0.75]];
+      for (let k = 1; k <= SEGS; k++) {
+        ang += (hash(i * 7 + c, k) - 0.5) * 1.0;
+        const [px, pz] = pts[k - 1];
+        pts.push([px + Math.cos(ang) * len / SEGS, pz + Math.sin(ang) * len / SEGS]);
+      }
+      for (let k = 0; k < SEGS; k++) {
+        const [ax, az] = pts[k], [bx, bz] = pts[k + 1], l = Math.hypot(bx - ax, bz - az);
+        const ta = k / SEGS, tb = (k + 1) / SEGS, wa = W0 * (1 - 0.7 * ta) / 2, wb = W0 * (1 - 0.7 * tb) / 2;
+        const nx = -(bz - az) / l, nz = (bx - ax) / l, b = pos.length / 3;
+        pos.push(ax + nx * wa, 0, az + nz * wa, ax - nx * wa, 0, az - nz * wa, bx - nx * wb, 0, bz - nz * wb, bx + nx * wb, 0, bz + nz * wb);
+        uvs.push(ta, 0, ta, 1, tb, 1, tb, 0);
+        idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+      }
+    }
+    const m = new BABYLON.Mesh('cracks' + i, scene), vd = new BABYLON.VertexData();
+    vd.positions = pos; vd.uvs = uvs; vd.indices = idx;
+    vd.applyToMesh(m);
+    return m;
+  }
+  const DUST_N = 8;
+  const dustMat = new BABYLON.StandardMaterial('dust', scene);
+  dustMat.diffuseColor = BABYLON.Color3.FromHexString('#8e9198'); dustMat.specularColor = BABYLON.Color3.Black();
+  const dustSrc = BABYLON.MeshBuilder.CreateBox('dust', { size: 1 }, scene);
+  dustSrc.material = dustMat; dustSrc.setEnabled(false);
+  const beamSrc = BABYLON.MeshBuilder.CreateBox('beam', { width: 0.08, depth: 0.08, height: 4 }, scene);
+  beamSrc.bakeTransformIntoVertices(BABYLON.Matrix.Translation(0, 2, 0));
+  beamSrc.setEnabled(false);
+
+  const units = [], unitMats = [];
+  const UNIT_STARTS = [[C - 3, C - 2], [C + 2, C - 3], [C, C + 2], [C - 4, C + 3], [C + 4, C + 1], [C + 1, C - 1]];
+  UNIT_STARTS.forEach(([x, z], i) => {
+    const shape = SHAPES[i % SHAPES.length];
+    const solidMat = mkFlat('flat' + i, 0, shape.h), emptyMat = mkFlat('flatEmpty' + i, 1, shape.h);
+    unitMats.push(solidMat, emptyMat);
+    const solid = shape.mesh.clone('unit' + i); solid.setEnabled(true); solid.material = solidMat;
+    const empty = shape.mesh.clone('unitEmpty' + i); empty.setEnabled(true); empty.material = emptyMat;
+    [solid, empty].forEach(m => { m.isPickable = false; });
+    const fx = {};
+    fx.rippleMat = fxMat('ripple' + i, 'ripple', ['radii', 'alphas', 'color'], true);
+    fx.rippleMat.setColor3('color', GLOW);
+    fx.ripple = planeSrc.clone('ripple' + i); fx.ripple.material = fx.rippleMat;
+    fx.scorchMat = fxMat('scorch' + i, 'scorch', ['alpha', 'r0', 'seed'], false);
+    fx.scorchMat.setFloat('r0', UNIT_R); fx.scorchMat.setFloat('seed', i * 3.7);
+    fx.scorch = planeSrc.clone('scorch' + i); fx.scorch.material = fx.scorchMat;
+    fx.crackMat = fxMat('crack' + i, 'crack', ['grow', 'alpha', 'color'], false);
+    fx.crackMat.setColor3('color', GLOW);
+    fx.cracks = crackMesh(i); fx.cracks.material = fx.crackMat;
+    fx.dust = [];
+    for (let k = 0; k < DUST_N; k++) fx.dust.push(dustSrc.clone('dust' + i + '_' + k));
+    fx.beamMat = new BABYLON.StandardMaterial('beam' + i, scene);
+    fx.beamMat.disableLighting = true; fx.beamMat.emissiveColor = GLOW; fx.beamMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
+    fx.beam = beamSrc.clone('beam' + i); fx.beam.material = fx.beamMat;
+    [fx.ripple, fx.scorch, fx.cracks, fx.beam].concat(fx.dust).forEach(m => { m.isPickable = false; m.setEnabled(false); });
+    const u = { solid, empty, solidMat, emptyMat, fx, fill: FILL0, mark: null,
+      x: x + 0.5, z: z + 0.5, px: x + 0.5, pz: z + 0.5, tx: x + 0.5, tz: z + 0.5, heading: 0, sink: null, home: [x + 0.5, z + 0.5] };
+    units.push(u);
+  });
+  function resetUnit(u) {
+    u.sink = null; u.fill = FILL0; u.heading = 0;
+    [u.x, u.z] = u.home; u.px = u.x; u.pz = u.z; u.tx = u.x; u.tz = u.z;
+  }
+
+  // ---- Fake sim tick: move units, Visible set with brute-force Line of sight (ticket 25), Terrain memory refresh
+  const blocked = (x, z) => x < 0 || z < 0 || x >= W || z >= D || height[z * W + x] === 1;
+  const BODY = 0.3; // collision radius used to keep the fake units off blocks
+  function fits(px, pz) {
+    const x0 = Math.floor(px - BODY), x1 = Math.floor(px + BODY), z0 = Math.floor(pz - BODY), z1 = Math.floor(pz + BODY);
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      if (!blocked(x, z)) continue;
+      const cx = Math.max(x, Math.min(px, x + 1)), cz = Math.max(z, Math.min(pz, z + 1));
+      if ((px - cx) ** 2 + (pz - cz) ** 2 < BODY * BODY) return false;
+    }
+    return true;
+  }
+  function retarget(u) {
+    for (let k = 0; k < 20; k++) {
+      const tx = Math.floor(u.x + (rnd() - 0.5) * 50), tz = Math.floor(u.z + (rnd() - 0.5) * 50);
+      if (!blocked(tx, tz)) { u.tx = tx + 0.5; u.tz = tz + 0.5; return; }
+    }
+  }
+  // Closed square [bx, bx+1] x [bz, bz+1] touched by the segment (Liang-Barsky, inclusive)
+  function segTouches(x0, z0, x1, z1, bx, bz) {
+    let t0 = 0, t1 = 1;
+    const dx = x1 - x0, dz = z1 - z0;
+    const p = [-dx, dx, -dz, dz], qq = [x0 - bx, bx + 1 - x0, z0 - bz, bz + 1 - z0];
+    for (let i = 0; i < 4; i++) {
+      if (p[i] === 0) { if (qq[i] < 0) return false; continue; }
+      const r = qq[i] / p[i];
+      if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    return true;
+  }
+  function sightOf(u, out) {
+    const ox = Math.floor(u.x), oz = Math.floor(u.z), R = SIGHT;
+    const blockers = [];
+    for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++)
+      if ((dx || dz) && blocked(ox + dx, oz + dz) && ox + dx >= 0 && oz + dz >= 0 && ox + dx < W && oz + dz < D) blockers.push(ox + dx, oz + dz);
+    for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
+      if (dx * dx + dz * dz > R * R) continue;
+      const tx = ox + dx, tz = oz + dz;
+      if (tx < 0 || tz < 0 || tx >= W || tz >= D) continue;
+      const i = tz * W + tx;
+      if (vis[i]) continue;
+      let seen = true;
+      const ax = ox + 0.5, az = oz + 0.5, bx = tx + 0.5, bz = tz + 0.5;
+      const mnx = Math.min(ox, tx), mxx = Math.max(ox, tx), mnz = Math.min(oz, tz), mxz = Math.max(oz, tz);
+      for (let k = 0; k < blockers.length; k += 2) {
+        const cx = blockers[k], cz = blockers[k + 1];
+        if (cx === tx && cz === tz) continue;
+        if (cx < mnx - 1 || cx > mxx || cz < mnz - 1 || cz > mxz) continue;
+        if (segTouches(ax, az, bx, bz, cx, cz)) { seen = false; break; }
+      }
+      if (seen) { vis[i] = 1; out.push(i); }
+    }
+  }
+  let tickNo = 0, lastTick = performance.now(), paused = false;
+  // Fog fade progress since the last tick. At a fade time of one tick or less this is 41's tween by t.
+  const fogS = now => v.fadeMs <= 0 ? 1 : Math.min(1, (now - lastTick) / v.fadeMs);
+  function tick() {
+    const t0 = performance.now();
+    units.forEach(u => {
+      u.px = u.x; u.pz = u.z;
+      if (u.sink) return;
+      const dx = u.tx - u.x, dz = u.tz - u.z, dist = Math.hypot(dx, dz), step = 0.3;
+      if (dist < step) { retarget(u); return; }
+      const nx = u.x + dx / dist * step, nz = u.z + dz / dist * step;
+      if (fits(nx, nz)) { u.x = nx; u.z = nz; u.heading = Math.atan2(dz, dx); } else retarget(u);
+    });
+    // Visible set
+    const prevList = visList;
+    prevList.forEach(i => { vis[i] = 0; });
+    visList = [];
+    units.forEach(u => { if (!u.sink) sightOf(u, visList); });
+    // Fog amounts: the shown k is mix(kPrev, kNew, s). A cell still fading restarts from where it is shown now,
+    // then last tick's visible cells drop to DIM and this tick's are 0.
+    const s = fogS(t0);
+    fading.forEach(i => {
+      const shown = kPrev[i] + (kNew[i] - kPrev[i]) * s;
+      kPrev[i] = Math.abs(kNew[i] - shown) < 1 ? kNew[i] : Math.round(shown);
+    });
+    const dimB = dimByte();
+    prevList.forEach(i => { kNew[i] = dimB; });
+    visList.forEach(i => { kNew[i] = 0; });
+    const cand = fading.concat(prevList, visList);
+    fading = [];
+    cand.forEach(i => { if (kPrev[i] !== kNew[i] && !inFade[i]) { inFade[i] = 1; fading.push(i); } });
+    fading.forEach(i => { inFade[i] = 0; });
+    // Terrain memory refresh
+    visList.forEach(i => {
+      const m = height[i] ? 2 : 1;
+      if (mem[i] !== m) { mem[i] = m; markDirty(i % W, (i / W) | 0); }
+    });
+    tickNo++; fogVer++;
+    lastTick = performance.now();
+    rebuildDirty();
+    stats.tickMs = performance.now() - t0;
+  }
+  let tickTimer = null;
+  const scheduleTicks = () => {
+    clearInterval(tickTimer);
+    if (!paused) tickTimer = setInterval(tick, 1000 / v.tickRate);
+  };
+  onParam.tickRate = scheduleTicks;
+
+  // ---- Param hooks
+  onParam.blockH = () => rebuildAllBuilt();
+  onParam.floorTone = () => chunks.forEach(c => c && c.floorMat.diffuseColor.copyFrom(FLOOR_COLOR.scale(v.floorTone)));
+  onParam.blockTone = () => chunks.forEach(c => c && c.blockMat.diffuseColor.copyFrom(BLOCK_COLOR.scale(v.blockTone)));
+  onParam.dim = () => {
+    const dimB = dimByte();
+    for (let i = 0; i < W * D; i++) if (mem[i] && !vis[i]) kNew[i] = dimB;
+    kPrev.set(kNew);
+    fading = [];
+    fogVer++;
+  };
+
+  // ---- Buttons
+  const pauseBtn = document.getElementById('pause');
+  pauseBtn.addEventListener('click', () => { paused = !paused; pauseBtn.setAttribute('aria-pressed', paused); scheduleTicks(); });
+  // Sinks the living unit nearest the screen centre
+  document.getElementById('sink').addEventListener('click', () => {
+    let best = -1, bd = Infinity;
+    units.forEach((u, i) => {
+      if (u.sink) return;
+      const d = (u.x - cam.target.x) ** 2 + (u.z - cam.target.z) ** 2;
+      if (d < bd) { bd = d; best = i; }
+    });
+    if (best >= 0) sink(best);
+  });
+  function sink(i) { const u = units[i]; if (!u.sink) u.sink = { t0: performance.now(), fill0: u.fill, fx: v.deathFx }; }
+  // Units back to their start cells. Sliders, Terrain memory and fog stay as they are.
+  document.getElementById('resetUnits').addEventListener('click', resetUnits);
+  function resetUnits() { units.forEach(u => { resetUnit(u); u.mark = null; }); }
+  document.getElementById('exploreAll').addEventListener('click', exploreAll);
+  function exploreAll() {
+    const dimB = dimByte();
+    for (let i = 0; i < W * D; i++) {
+      if (!mem[i]) { mem[i] = height[i] ? 2 : 1; kNew[i] = dimB; kPrev[i] = dimB; }
+    }
+    for (let id = 0; id < NCX * NCZ; id++) dirty.add(id);
+    stats.fullBuildMs = rebuildDirty();
+    fogVer++;
+  }
+  const dump = document.getElementById('dump');
+  document.getElementById('copy').addEventListener('click', () => {
+    const text = JSON.stringify({ ...v, mapSize: N, chunk: CH }, null, 1);
+    dump.value = text;
+    navigator.clipboard.writeText(text).then(() => {
+      dump.hidden = true;
+      const btn = document.getElementById('copy'); btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy values', 1200);
+    }).catch(() => { dump.hidden = false; dump.select(); });
+  });
+
+  // ---- Input: pan, zoom, Q/E facing
+  const keys = new Set();
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let tween = null;
+  function rotate(dir) {
+    const to = (tween ? tween.to : cam.alpha) + dir * Math.PI / 2;
+    tween = { from: cam.alpha, to, t0: performance.now(), dur: reduce ? 1 : 350 };
+  }
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.repeat && (e.code === 'KeyQ' || e.code === 'KeyE')) return;
+    if (e.code === 'KeyQ') rotate(-1);
+    else if (e.code === 'KeyE') rotate(1);
+    else keys.add(e.code);
+  });
+  window.addEventListener('keyup', e => keys.delete(e.code));
+  window.addEventListener('blur', () => keys.clear());
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    cellsVisible = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, cellsVisible * Math.exp(e.deltaY * 0.001)));
+    frame();
+  }, { passive: false });
+
+  // ---- Per frame: visible ground rectangle (for fog uploads, shadow fit and casters)
+  function groundRect(margin) {
+    const f = cam.getDirection(BABYLON.Axis.Z), r = cam.getDirection(BABYLON.Axis.X), u = cam.getDirection(BABYLON.Axis.Y);
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const sx of [cam.orthoLeft, cam.orthoRight]) for (const sy of [cam.orthoBottom, cam.orthoTop]) for (const y of [0, v.blockH]) {
+      const px = cam.target.x + r.x * sx + u.x * sy, py = cam.target.y + r.y * sx + u.y * sy, pz = cam.target.z + r.z * sx + u.z * sy;
+      const s = (y - py) / f.y;
+      const gx = px + f.x * s, gz = pz + f.z * s;
+      x0 = Math.min(x0, gx); x1 = Math.max(x1, gx); z0 = Math.min(z0, gz); z1 = Math.max(z1, gz);
+    }
+    return { x0: x0 - margin, x1: x1 + margin, z0: z0 - margin, z1: z1 + margin };
+  }
+  const UP = new BABYLON.Vector3(0, 1, 0);
+  function fitShadow(rect, top) {
+    const f = sun.direction.normalizeToNew();
+    const r = BABYLON.Vector3.Cross(UP, f).normalize();   // Babylon LookAtLH x axis
+    const u = BABYLON.Vector3.Cross(f, r);
+    let mnR = Infinity, mxR = -Infinity, mnU = Infinity, mxU = -Infinity, mnF = Infinity, mxF = -Infinity;
+    const p = new BABYLON.Vector3();
+    for (const x of [rect.x0, rect.x1]) for (const y of [0, top]) for (const z of [rect.z0, rect.z1]) {
+      p.set(x, y, z);
+      const a = BABYLON.Vector3.Dot(p, r), b = BABYLON.Vector3.Dot(p, u), c = BABYLON.Vector3.Dot(p, f);
+      mnR = Math.min(mnR, a); mxR = Math.max(mxR, a); mnU = Math.min(mnU, b); mxU = Math.max(mxU, b); mnF = Math.min(mnF, c); mxF = Math.max(mxF, c);
+    }
+    const size = Math.ceil(Math.max(mxR - mnR, mxU - mnU) / 4) * 4;
+    const texel = size / SHADOW_RES;
+    const cR = Math.round((mnR + mxR) / 2 / texel) * texel, cU = Math.round((mnU + mxU) / 2 / texel) * texel;
+    const back = mnF - 5;
+    sun.position = r.scale(cR).add(u.scale(cU)).add(f.scale(back));
+    sun.orthoLeft = -size / 2; sun.orthoRight = size / 2; sun.orthoBottom = -size / 2; sun.orthoTop = size / 2;
+    sun.shadowMinZ = 0.5; sun.shadowMaxZ = mxF - back + 5;
+    sun.forceProjectionMatrixCompute();
+  }
+
+  const statsEl = document.getElementById('stats');
+  let statsAt = 0;
+  scene.onBeforeRenderObservable.add(() => {
+    const now = performance.now();
+    if (tween) {
+      const k = Math.min(1, (now - tween.t0) / tween.dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      cam.alpha = tween.from + (tween.to - tween.from) * e;
+      if (k >= 1) tween = null;
+    }
+    // Camera-relative pan, frozen during a rotation (ticket 16)
+    if (!tween && keys.size) {
+      const dt = engine.getDeltaTime() / 1000, sp = cellsVisible * 0.8 * dt;
+      const fwd = cam.getDirection(BABYLON.Axis.Z); fwd.y = 0; fwd.normalize();
+      const right = cam.getDirection(BABYLON.Axis.X); right.y = 0; right.normalize();
+      let mx = 0, mz = 0;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
+      cam.target.x = Math.max(0, Math.min(W, cam.target.x + (fwd.x * mz + right.x * mx) * sp));
+      cam.target.z = Math.max(0, Math.min(D, cam.target.z + (fwd.z * mz + right.z * mx) * sp));
+    }
+    // View interpolation t (ticket 30): units and fog share it
+    const t = paused ? 1 : Math.min(1, (now - lastTick) / (1000 / v.tickRate));
+    FOG.t = fogS(now);
+    // Fully lit floor colour, as the floor material shows it when visible, unshadowed, facing up
+    const litFloor = FLOOR_COLOR.scale(v.floorTone).multiply(
+      hemi.diffuse.scale(hemi.intensity).add(BABYLON.Color3.White().scale(sun.intensity * Math.sin(SUN_ELEV * Math.PI / 180))));
+    units.forEach(u => {
+      const x = u.px + (u.x - u.px) * t, z = u.pz + (u.z - u.pz) * t;
+      let y = 0, fx = 'none', se = -1, k = 0;
+      if (u.sink) {
+        // Death (ticket 40): the fill drains to empty, a wait so the two parts read apart, then the unit sinks to Y = -1
+        const e = now - u.sink.t0;
+        const a = v.drainMs > 0 ? Math.min(1, e / v.drainMs) : 1;
+        u.fill = u.sink.fill0 * (1 - a);
+        se = e - v.drainMs - DEATH_WAIT_MS;          // ms since the sink started
+        k = Math.max(0, Math.min(1, se / v.sinkMs));
+        y = u.sink.fx === 'fade' ? 0 : -Math.pow(k, v.sinkCurve);   // fade out: stays on the floor
+        fx = se >= 0 ? u.sink.fx : 'none';
+        if (k >= 1) {                                  // respawn at home for the next try, a scorch mark stays
+          if (u.sink.fx === 'scorch') u.mark = { x, z, t1: now };
+          resetUnit(u); y = 0; fx = 'none';
+        }
+      }
+      [u.solid, u.empty].forEach(m => { m.position.set(x, y, z); m.rotation.y = -u.heading; });
+      // Fade out: opacity (and shadow) go to 0 on the sink curve instead of sinking.
+      // Grey out to lit floor: opacity (and shadow) go to 0 over the whole sink while it sinks.
+      const vis = fx === 'fade' ? 1 - Math.pow(k, v.sinkCurve) : fx === 'greyFloor' ? 1 - k : 1;
+      u.solid.visibility = vis;
+      const fxOut = 1 - Math.max(0, (k - 2 / 3) * 3);   // effects fade over the last third of the sink
+      const grey = fx === 'grey' ? Math.min(1, 2 * k) : 0;
+      const gf = fx === 'greyFloor' ? Math.min(1, 2 * k) : 0;
+      u.emptyMat.setColor3('minColor', litFloor.scale(gf));
+      u.emptyMat.setFloat('emptyOpacity', 0.25 * vis);
+      [u.solidMat, u.emptyMat].forEach(m => {
+        m.setFloat('fillLevel', u.fill);
+        m.setFloat('glow', fx === 'glow' && y < -0.002 ? 1 : 0);
+        m.setFloat('dissolve', fx === 'dissolve' ? k : 0);
+        m.setColor3('emptyColor', gf > 0 ? BABYLON.Color3.Lerp(EMPTY, litFloor, gf) : BABYLON.Color3.Lerp(EMPTY, VOID, grey));
+      });
+      const f = u.fx;
+      // Ripple rings: three very small rings, 250 ms apart, each lives 700 ms
+      f.ripple.setEnabled(fx === 'ripple');
+      if (fx === 'ripple') {
+        const r = [0, 0, 0], al = [0, 0, 0];
+        for (let j = 0; j < 3; j++) {
+          const p = (se - j * 250) / 700;
+          if (p < 0 || p >= 1) continue;
+          r[j] = UNIT_R + 0.18 * (1 - (1 - p) * (1 - p)); al[j] = 0.9 * (1 - p);
+        }
+        f.ripple.position.set(x, 0.004, z);
+        f.rippleMat.setVector3('radii', BABYLON.Vector3.FromArray(r));
+        f.rippleMat.setVector3('alphas', BABYLON.Vector3.FromArray(al));
+      }
+      // Floor cracks: grow over 300 ms, fade with the sink
+      f.cracks.setEnabled(fx === 'cracks');
+      if (fx === 'cracks') {
+        f.cracks.position.set(x, 0.003, z);
+        f.crackMat.setFloat('grow', Math.min(1, se / 300)); f.crackMat.setFloat('alpha', fxOut);
+      }
+      // Scorch mark: darkens during the sink, stays 3 s after it, then fades over 1 s
+      let sa = 0, sx = x, sz = z;
+      if (fx === 'scorch') sa = 0.55 * Math.min(1, 2 * k);
+      else if (u.mark) {
+        const m = (now - u.mark.t1 - 3000) / 1000;
+        if (m >= 1) u.mark = null; else { sa = 0.55 * Math.min(1, 1 - m); sx = u.mark.x; sz = u.mark.z; }
+      }
+      f.scorch.setEnabled(sa > 0);
+      if (sa > 0) { f.scorch.position.set(sx, 0.002, sz); f.scorchMat.setFloat('alpha', sa); }
+      // Dust ring: small grey cubes hop outward along the floor over 600 ms
+      const dp = fx === 'dust' ? se / 600 : 1;
+      f.dust.forEach((d, j) => {
+        d.setEnabled(dp < 1);
+        if (dp >= 1) return;
+        const ang = (j + hash(j, 5) * 0.5) / DUST_N * 2 * Math.PI, ease = 1 - (1 - dp) * (1 - dp);
+        const r = UNIT_R * 0.8 + 0.35 * ease, size = 0.1 * (1 - dp * dp);
+        d.position.set(x + Math.cos(ang) * r, size / 2 + 0.15 * 4 * dp * (1 - dp), z + Math.sin(ang) * r);
+        d.scaling.setAll(size);
+      });
+      // Light beam: a thin vertical beam over the unit
+      f.beam.setEnabled(fx === 'beam');
+      if (fx === 'beam') { f.beam.position.set(x, 0, z); f.beamMat.alpha = 0.6 * Math.min(1, se / 150) * fxOut; }
+    });
+
+    // On-screen chunks: upload fog where it changed, collect shadow casters
+    const rect = groundRect(2);
+    const cx0 = Math.max(0, Math.floor(rect.x0 / CH)), cx1 = Math.min(NCX - 1, Math.floor(rect.x1 / CH));
+    const cz0 = Math.max(0, Math.floor(rect.z0 / CH)), cz1 = Math.min(NCZ - 1, Math.floor(rect.z1 / CH));
+    const casters = units.map(u => u.solid);
+    let onScreen = 0;
+    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+      const c = chunks[cz * NCX + cx];
+      if (!c) continue;
+      onScreen++;
+      if (c.fogVer !== fogVer) uploadFog(c);
+      if (c.block && c.block.isEnabled()) casters.push(c.block);
+    }
+    shadows.getShadowMap().renderList = casters;
+
+    // Sun follows the camera facing (ticket 27), shadow frustum fitted to the view
+    const el = SUN_ELEV * Math.PI / 180, az = SUN_AZ * Math.PI / 180 + (cam.alpha - ALPHA0);
+    const hx = Math.cos(az), hz = Math.sin(az);
+    sun.direction.set(hx * Math.cos(el), -Math.sin(el), hz * Math.cos(el));
+    fitShadow(groundRect(1.5 * v.blockH + 1), v.blockH + 1);
+    shadows.darkness = 1 - v.shadowStr;
+    shadows.bias = v.bias;
+    shadows.normalBias = v.normalBias;
+
+    const view = cam.position.subtract(cam.target).normalize();
+    const right = BABYLON.Vector3.Cross(BABYLON.Axis.Y, view).normalize(); // points screen-left
+    sideLight.direction.copyFrom(right).scaleInPlace(v.sideLight >= 0 ? -1 : 1);
+    sideLight.intensity = Math.abs(v.sideLight);
+    const lightDirW = new BABYLON.Vector3(-hx * 0.6, 1, -hz * 0.6).normalize();
+    unitMats.forEach(m => {
+      m.setVector3('lightDirW', lightDirW);
+      m.setVector3('viewDirW', view);
+      m.setVector3('screenRightW', right.scale(-1));
+    });
+
+    if (now - statsAt > 250) {
+      statsAt = now;
+      let built = 0; chunks.forEach(c => { if (c) built++; });
+      statsEl.textContent =
+        `map ${W}×${D}, chunks ${built}/${NCX * NCZ} built, ${onScreen} on screen\n` +
+        `fps ${engine.getFps().toFixed(0)}, tick ${tickNo} (${stats.tickMs.toFixed(1)} ms)\n` +
+        `last rebuild ${stats.rebuildN} chunk(s) ${stats.rebuildMs.toFixed(1)} ms, max ${stats.rebuildMaxMs.toFixed(1)} ms\n` +
+        (stats.fullBuildMs !== null ? `whole-map build ${stats.fullBuildMs.toFixed(0)} ms\n` : '') +
+        `fog uploads ${stats.uploads}, cells visible ${cellsVisible.toFixed(1)}`;
+    }
+  });
+
+  // Load: first Terrain memory refresh from the placed units, then ticks
+  tick();
+  scheduleTicks();
+  engine.runRenderLoop(() => scene.render());
+  window.addEventListener('resize', () => { engine.resize(); frame(); });
+
+  // Hooks for scripted checks (headless screenshots)
+  window.__terrain = {
+    W, D, C, height, units, mem, kNew, chunks, stats, v, inputs, cam, scene,
+    tick, exploreAll, sink, resetUnits, rotate,
+    pause() { paused = true; scheduleTicks(); },
+    setZoom(cv) { cellsVisible = cv; frame(); },
+    setTarget(x, z) { cam.target.x = x; cam.target.z = z; },
+    place(i, x, z) { const u = units[i]; u.x = u.px = u.tx = x; u.z = u.pz = u.tz = z; },
+  };
+})();
+</script>

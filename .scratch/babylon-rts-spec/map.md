@@ -1,0 +1,264 @@
+# Map: Babylon.js RTS Engine Spec
+
+## Destination
+
+A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeScript) covering the map/grid, camera, unit data model, movement & collision, the unit-behavior framework, fluid-fill rendering, fog of war, and a headless/CLI-runnable deterministic simulation mode capable of running many games (for future AI-player training). The AI player is scoped only as a plug-in observation/action interface — not its decision-making strategy. **No code is written as part of this map** — the spec is the handoff artifact for a later implementation effort.
+
+## Notes
+
+- Domain: 3D real-time-strategy game engine design, Babylon.js + TypeScript.
+- Skills every session should consult: `domain-modeling` (build up `CONTEXT.md` as vocabulary firms up — create it under this feature's scratch dir or repo root once code/structure exists), `grilling` (default resolution mode for decision tickets).
+- Standing preference: prefer more, smaller tickets. When a topic feels like it could split further, split it.
+- Test cases go into [33](issues/33-testing-strategy-scope.md)'s catalogue as `T<ticket>.<n>`, never into the ticket's own Testing Decisions (which only points there). A ticket that amends another edits or deletes the affected entries in 33.
+- Local-markdown issue tracker in use (no tracker configured for this repo yet — see `.claude/skills/setup-matt-pocock-skills/issue-tracker-local.md` for conventions).
+
+## Decisions so far
+
+- [01 - Tech stack](issues/01-tech-stack.md) — TypeScript + Babylon.js.
+- [02 - Sim/render architecture split](issues/02-sim-render-split.md) — SimCore has no Babylon.js dependency; a separate Renderer layer reads SimCore state. This is what makes headless CLI runs possible.
+- [03 - Faction model cardinality](issues/03-faction-cardinality.md) — Arbitrary N factions, not fixed player/AI/neutral slots.
+- [04 - Fog of war scope](issues/04-fog-scope.md) — Tracked per-faction, not just for the human player.
+- [05 - Unit behavior architecture](issues/05-behavior-architecture.md) — Strategy pattern: one behavior class per unit type implementing a shared interface, receiving the individual unit.
+- [06 - Fluid-fill rendering approach](issues/06-fill-rendering-approach.md) — One generic reusable fill component consumes a per-unit-type fill-percentage function.
+- [07 - Sim timestep model](issues/07-sim-timestep.md) — Fixed discrete deterministic ticks, not continuous/variable time.
+- [08 - Level content scope](issues/08-level-content-scope.md) — Spec defines the grid/level data structure only; level authoring/content is an external input.
+- [09 - Fill-percentage semantics](issues/09-fill-percentage-semantics.md) — 40%/60% are example outputs of a real attribute-driven function per unit type, not fixed constants.
+- [10 - Collision resolution policy](issues/10-collision-resolution-policy.md) — Offending moves (unit-unit overlap or moving into a height-1 cell) are blocked/rejected, not physically resolved via push-apart.
+- [11 - Research: fluid-fill techniques](issues/11-research-fluid-fill-techniques.md) — Findings favor a custom shader (object-space Y vs. `fillLevel` uniform, `mix`/`smoothstep`) driven per-unit via thin-instance custom attributes for single-draw-call batching; feeds the formal decision in [27](issues/27-fill-rendering-technique.md).
+- [12 - Research: Babylon.js isometric camera & headless capabilities](issues/12-research-babylonjs-camera-headless.md) — `ArcRotateCamera` in orthographic mode with fixed `beta`≈54.74° and Q/E driving `alpha` (short-way `alpha` update, no naive wrap; [16](issues/16-camera-qe-rotation.md) later resolved the rotation itself as discrete 90° snap, not continuous) for the camera; `Vector3`/`Matrix`/`Quaternion`/`TransformNode` have no hard Engine/Scene dependency, so SimCore can use Babylon's math primitives with zero engine, sidestepping NullEngine. Feeds [15](issues/15-camera-projection-framing.md), [16](issues/16-camera-qe-rotation.md), and [30](issues/30-sim-render-module-boundary.md).
+- [13 - Coordinate system & spatial units](issues/13-coordinate-system.md) — 1 grid cell = 1 world unit, corner-indexed, origin at `(0,0)` non-negative bounds, X/Z ground plane with Y render-only. Unit positions are true fixed-point integers (1000 sub-units/world-unit), not floats, to eliminate cross-tick drift in the deterministic sim. Two primitives: `cellOf` (floor toward −∞, any integer point) and `centerOf`. Floats feeding logic round to a Position at once, half away from zero. Foundational for [14](issues/14-grid-cell-data-structure.md), [15](issues/15-camera-projection-framing.md), [19](issues/19-movement-model.md), [20](issues/20-collision-unit-vs-unit.md), [21](issues/21-collision-unit-vs-height1-cell.md), [25](issues/25-fog-visibility-computation.md), [26](issues/26-fog-state-representation.md).
+- [14 - Grid/Cell data structure & level-data input format](issues/14-grid-cell-data-structure.md) — `Grid` is `{ width, depth, cells: CellData[][] }`; `CellData` is `{ height: Height }` (open-ended non-negative-integer `Height`, room for future fields). External level format is isomorphic JSON, strict-validated at load (throws on malformation). `Grid.cellAt` never throws for out-of-bounds cells — returns a shared sentinel with `height = 1`, an implicit wall beyond the map edge (see [ADR 0002](docs/adr/0002-out-of-bounds-cell-sentinel.md)). Feeds [21](issues/21-collision-unit-vs-height1-cell.md), [25](issues/25-fog-visibility-computation.md).
+- [15 - Camera projection & framing parameters](issues/15-camera-projection-framing.md) — `ArcRotateCamera` orthographic, fixed `beta` at the true isometric tilt (~54.74°) and fixed `radius`; `alpha` starts facing from the grid's low-index corner toward the high-index corner. Orbit target's X/Z pan camera-relative via WASD/arrows + edge-scroll, Y fixed at `0`; pan clamped to the map edge using the current zoom's ortho extent. Zoom is a "cells visible" quantity, mouse-wheel controlled, bounded by flat `ZOOM_MIN`/`ZOOM_DEFAULT`/`ZOOM_MAX` constants independent of level size. Unblocks [16](issues/16-camera-qe-rotation.md), which needs `beta`/`radius` fixed.
+- [17 - UnitType config schema](issues/17-unittype-config-schema.md) — A unit type is a **code-defined** registry entry split into two records keyed by a string-valued-enum `UnitTypeId`: SimCore `UnitType` `{ id, collisionRadius (sub-units), baseMoveSpeed (sub-units/tick), behavior, energyLevel(unit) }` with zero Babylon dep, and Renderer `UnitTypeVisual` (mesh/materials/customization) — see [ADR 0004](docs/adr/0004-unittype-sim-render-split.md). `behavior` is a **single shared stateless** instance, so all per-unit mutable state must live on the `Unit` ([18](issues/18-unit-individual-value-schema.md)). New concept **EnergyLevel**: a pure-derived, never-stored integer `[0,1000]` per-mille that behaviour branches on and the Renderer divides by 1000 for fill — kept fixed-point (not float) for cross-replay determinism; this moves energy from the Renderer into SimCore, reframing [28](issues/28-fill-percentage-function-contract.md). New CONTEXT terms: **UnitType**, **UnitTypeVisual**, **UnitTypeId**, **EnergyLevel**. _(EnergyLevel later removed by [18](issues/18-unit-individual-value-schema.md) / [ADR 0005](docs/adr/0005-health-replaces-energy.md).)_ Unblocks [18](issues/18-unit-individual-value-schema.md), [22](issues/22-behavior-interface.md), [28](issues/28-fill-percentage-function-contract.md), [29](issues/29-mesh-submesh-customization.md).
+- [16 - Camera Q/E rotation behavior](issues/16-camera-qe-rotation.md) — Q/E rotate by mutating `alpha` only (vertical-axis orbit; `beta`/`radius` never touched). Discrete 90° snap → 4 corner-on facings, indexed `0–3` and free-wrapping (short-way ±90° per step), overriding [12](issues/12-research-babylonjs-camera-headless.md)/this map's earlier "continuous" assumption. Each step is an ease-in/ease-out `alpha` tween over `ROTATE_DURATION_MS`; input is edge-triggered (one step per key-down, no auto-repeat) with rapid presses queuing as chained per-step eases. Pan is frozen during a rotation tween, so [15](issues/15-camera-projection-framing.md)'s pan-bound clamp only ever evaluates at a discrete facing. E spins the world clockwise, Q mirrors. Renderer-only, absent from headless runs. New term **Facing** added to CONTEXT.md; snap-over-continuous recorded as [ADR 0003](docs/adr/0003-discrete-snap-camera-rotation.md).
+- [18 - Unit individual/mutable value schema](issues/18-unit-individual-value-schema.md) — A `Unit` is **plain serialisable data**: common fields `{ id: UnitId, typeId, factionId, position, health, heading }` plus a per-type `state` (a discriminated union on `typeId`, declared by each UnitType). `UnitId` is a monotonic int per match, never reused, and ascending id gives tick order. No per-instance overrides of UnitType constants. `typeId` is immutable (a morph is a respawn); `factionId` is mutable. **Health replaces energy** ([ADR 0005](docs/adr/0005-health-replaces-energy.md)): absolute stored `health`, `UnitType.maxHealth(faction)` driven by faction tech state, clamped at change events (tech change or faction change), death at 0 with removal at the end of the tick, and Renderer fill = `health/maxHealth`. **EnergyLevel removed**; this amends [17](issues/17-unittype-config-schema.md) and [ADR 0004](docs/adr/0004-unittype-sim-render-split.md), supersedes [09](issues/09-fill-percentage-semantics.md), and makes [28](issues/28-fill-percentage-function-contract.md) moot. **Heading** is a sim-relevant binary angle `0–4095` (`0` = +X, toward +Z) with trig only through a fixed-point lookup table ([ADR 0006](docs/adr/0006-binary-angle-heading.md)). Value rule: integers, booleans, string-enums, Position and UnitId refs only. Spawn: placement gives typeId/factionId/position/heading?, and SimCore sets id, full health and `initialState()`. New CONTEXT terms: **Unit**, **UnitId**, **UnitState**, **Health**, **MaxHealth**, **Heading**. Unblocks [22](issues/22-behavior-interface.md).
+- [19 - Movement model](issues/19-movement-model.md) — A Behaviour (and only a Behaviour) writes `moveIntent: { target: Cell, style: PathStyle } | null`. Player/AI **Commands** are inputs the Behaviour translates. _(Command later retired by [22](issues/22-behavior-interface.md): players steer via Doctrine + Flags.)_ The engine applies all movement.
+  - **Pathfinding** is engine-owned and split into new ticket [34](issues/34-pathfinding.md). PathStyle (scared/cautious/bold) is picked per intent.
+  - **Tick order:** Behaviours → movement in ascending `UnitId`, checked against already-updated positions → deaths.
+  - **Inertial steering** ([ADR 0007](docs/adr/0007-inertial-steering.md)): units move along Heading while turning by ≤ `turnRate`. Speed approaches min(maxSpeed, braking, turnLimit, obstacle) via accel/decel. `turnLimit` falls to 0 at `stopTurnAngle`, which guarantees no orbiting.
+  - `UnitType.baseMoveSpeed` is replaced by `maxSpeed(unit, faction)`. New `weight` derives turnRate, accel, decel and stopTurnAngle via `K / weight`.
+  - Displacement uses the lookup table, rounded half away from zero.
+  - A colliding step is **rejected** with speed reset to 0 (resolves [10](issues/10-collision-resolution-policy.md)'s "clamped" ambiguity). Probes along Heading slow units before contact.
+  - The intent ends with `moveOutcome` Arrived or Unreachable (e.g. an overcrowded target). After `BLOCKED_REPATH_TICKS` the engine re-paths.
+  - New Unit fields: `moveIntent`, `moveOutcome`, `speed`, `blockedTicks`, `path`.
+  - New CONTEXT terms: **MoveIntent**, **PathStyle**, **Command**, **MoveOutcome**, **Path**, **Weight**, **MaxSpeed**.
+  - Unblocks [20](issues/20-collision-unit-vs-unit.md), [21](issues/21-collision-unit-vs-height1-cell.md), [34](issues/34-pathfinding.md), and (with 30) [31](issues/31-headless-cli-harness.md).
+- [20 - Collision: unit-vs-unit](issues/20-collision-unit-vs-unit.md) — Every unit blocks every other unit, faction-agnostic. The overlap test is strict `dx² + dz² < (rA + rB)²` (touching is legal), in plain JS integers.
+  - Overlapping placements throw at level load. At runtime an already-overlapping pair may only **separate** (the step must increase `dist²`). _(Separating rule later removed by [21](issues/21-collision-unit-vs-height1-cell.md) / [ADR 0009](docs/adr/0009-units-never-overlap.md); `4r` cap tightened to `2r`.)_
+  - **End-point test only**, plus an engine `MAX_STEP` speed cap, with load asserts `MAX_STEP < 4·min(collisionRadius)` and `PROBE_STEP ≤ MAX_STEP`. No tunnelling by construction ([ADR 0008](docs/adr/0008-endpoint-collision-global-step-cap.md)).
+  - Units at `health = 0` move and block until end-of-tick removal.
+  - Broad phase is contract-only: it must equal brute force and reflect each committed step immediately.
+  - `collisionRadius ≥ 1` (amends [17](issues/17-unittype-config-schema.md)). `MAX_STEP` amends [19](issues/19-movement-model.md).
+  - New CONTEXT term: **CollisionRadius**.
+  - Feeds [21](issues/21-collision-unit-vs-height1-cell.md).
+- [21 - Collision: unit-vs-Blocking-cell](issues/21-collision-unit-vs-height1-cell.md) — A **Blocking cell** is `height ≥ 1`, including off-map cells. The test is exact circle vs square (closest point, strict `<`, touching is legal), and the same check serves probes.
+  - `1 ≤ collisionRadius ≤ 500`: a unit is never wider than a cell.
+  - The `MAX_STEP` assert is tightened to `MAX_STEP + 1 < 2·min(collisionRadius)`, because `4r` let fast units jump diagonal wall seams ([ADR 0008](docs/adr/0008-endpoint-collision-global-step-cap.md) amended).
+  - **Units never overlap units or walls** ([ADR 0009](docs/adr/0009-units-never-overlap.md)): load throws, and runtime spawns must fit or are refused. This deletes [20](issues/20-collision-unit-vs-unit.md)'s separating rule.
+  - New optional `MoveIntent.fitRadius` (an arrival-only wall fit, amends [19](issues/19-movement-model.md)) lets a blocked morph steer to its own cell center.
+  - Spawns move to new ticket [35](issues/35-morph-runtime-spawn.md), and path-clearance notes go to [34](issues/34-pathfinding.md).
+  - New CONTEXT term: **Blocking cell**.
+- [22 - Behavior interface](issues/22-behavior-interface.md) — **No unit Commands.** Players steer only through **Doctrine** (faction × UnitType parameters) and **Flags** (kind + volume, anchored to a Cell or an own-faction unit). Command is retired (amends [19](issues/19-movement-model.md)), see [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md).
+  - `update(unit, view) → { state?, moveIntent?, leaveFlag?, effects? }` takes no `dt` (amends [05](issues/05-behavior-architecture.md)). Behaviours mutate nothing, and the engine commits results after all of them run.
+  - The view is read-only and start-of-tick, so results don't depend on update order. It's fog-filtered: own units show every field, while visible others show only observable fields. The Grid shows only explored cells.
+  - Cross-unit changes are **Effects**, applied in (emitter id, index) order.
+  - **Recruitment**: each Flag, under its fuzzy `flagQuota`, asks units by distance via `considerFlag`, at most +1 per tick. Units leave only voluntarily (`leaveFlag`). New common field `flagAssignment` (amends [18](issues/18-unit-individual-value-schema.md)).
+  - RNG is keyed per (seed, tick, unit, phase).
+  - Tick: Recruitment → Behaviours → commit → Effects → Movement → Deaths.
+  - New CONTEXT terms: **Behaviour**, **Effect**, **Doctrine**, **Flag**, **Flag assignment**, **Recruitment**, **Quota**.
+  - Unblocks [35](issues/35-morph-runtime-spawn.md). It also opens a question in [34](issues/34-pathfinding.md): full or explored terrain for routing.
+- [23 - Faction & ownership model](issues/23-faction-ownership-model.md) — SimCore knows only **Factions**. A **Player** (human or AI, equivalent) drives exactly one faction from outside the sim.
+  - Player inputs become Tech decisions, Doctrine and Flags. Still no unit commands ([ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md) amended).
+  - `Faction { id, isNeutral, tech, doctrine, flags }`, with fog in [26](issues/26-fog-state-representation.md).
+  - `FactionId` is an int: `0` = **Neutral**, players `1..N`. The list is append-only and ids are never reused. `FlagId` is monotonic, global and never reused.
+  - Neutral is one reserved faction: no player, no Flags, default Doctrine, baseline tech. It knows the full Grid from tick 0, but units are still fogged for it. Levels may place neutral units.
+  - **Conversion** (a faction change) to Neutral is the Behaviour's own choice, based on its UnitState thresholds (hunger, frustration…). It is a self field on `BehaviourResult` applied at Commit, which amends [22](issues/22-behavior-interface.md). Neutral → faction is deferred.
+  - Neutrals never attack: the engine drops hostile Effects from Neutral emitters. Attacking neutrals and friendly fire are up to Behaviours. All player factions are mutually hostile, with no alliances.
+  - Tech state is contract-only (plain data; a change, including a revert, clamps immediately). Its contents are deferred until after playtesting.
+  - New CONTEXT terms: **Faction**, **Player**, **Neutral**, **Conversion**, **Tech state**.
+  - Unblocks [24](issues/24-faction-color-config.md) and [25](issues/25-fog-visibility-computation.md).
+- [24 - Faction colour config](issues/24-faction-color-config.md) — A **Faction colour** is absolute per `FactionId` and the same for every viewer, never relative to the viewer. "Player colour" is renamed throughout ([06](issues/06-fill-rendering-approach.md), [11](issues/11-research-fluid-fill-techniques.md), [27](issues/27-fill-rendering-technique.md)).
+  - Player factions get their colour from the per-match config only, with no palette fallback (orange is just an example now). A missing colour is a load error, and duplicates are allowed.
+  - Neutral has a fixed `NEUTRAL_COLOUR`: a very light, almost white grey. _(Amended during [27](issues/27-fill-rendering-technique.md); it was mid/slate grey. It stays readable because the empty part above the fill is see-through, and the amendment must be revisited if that changes.)_
+  - Colours sit in a Renderer-only config section, as sRGB `"#RRGGBB"`. SimCore never reads them, and headless runs may leave them out.
+  - The Renderer builds a `FactionId → colour` table and passes colour values to the fill component, which stays faction-agnostic.
+  - Conversion blends the colour over a wall-clock `CONVERSION_TWEEN_MS`. A second conversion mid-blend restarts from the colour currently shown. A unit drawn for the first time gets no blend. Per-unit blend state goes to [30](issues/30-sim-render-module-boundary.md).
+  - Flags are drawn in their faction colour, with no blend.
+  - New CONTEXT term: **Faction colour**.
+- [37 - Player view & Observer view](issues/37-faction-view-observer-view.md) — Players (human or AI) receive only their **Faction view**, enforced at the data level ([ADR 0011](docs/adr/0011-players-receive-only-faction-view.md)). The Renderer never reads raw SimCore state (amends [02](issues/02-sim-render-split.md); constraint passed to [30](issues/30-sim-render-module-boundary.md)).
+  - The Faction view follows the Behaviour view rules from [22](issues/22-behavior-interface.md): own units in full, visible others with observable fields only (no `flagAssignment`), and explored cells.
+  - It holds own Flags with kind, volume and a live assigned count, but no quota. It also holds own Doctrine and Tech state.
+  - The AI observation and the human Renderer get the same view.
+  - Enemies may infer flags indirectly from visible units, but never receive them directly.
+  - **Observer view**: unfiltered, belongs to no Player, takes no inputs. It is for replays, spectating and debugging, and can't be bound to a Player in match config.
+  - New CONTEXT terms: **Faction view**, **Observer view**. **Flag** is updated.
+- [25 - Fog visibility computation](issues/25-fog-visibility-computation.md) — Visibility is **cell-based**. A faction's **Visible set** is the union of its units' sight. An enemy is visible iff its Cell is in that set.
+  - `UnitType.sightRange(unit, faction)` returns a whole number of cells, `≥ 0`, with no cap. Anything else throws (amends [17](issues/17-unittype-config-schema.md)).
+  - Sight starts at the centre of the unit's Cell. The range is a Euclidean disc, `di² + dj² ≤ R²`. There are no cones, and `Heading` is not read.
+  - **Minimal line of sight:** a centre-to-centre ray is blocked if it touches any Blocking cell's closed square. The origin and target cells are excluded, so a wall's face is visible. There's one height tier, and units don't block sight. The brute-force predicate is the spec, and fast algorithms must equal it.
+  - The Visible set is derived, never stored. It's evaluated on start-of-tick state against the current Grid, every tick.
+  - Explored terrain is a stale-able remembered snapshot, handed to [26](issues/26-fog-state-representation.md). This amends [22](issues/22-behavior-interface.md)/[37](issues/37-faction-view-observer-view.md)'s view `grid`.
+  - New CONTEXT terms: **Sight range**, **Line of sight**, **Visible set**.
+- [26 - Fog state representation](issues/26-fog-state-representation.md) — Each faction's only fog state is its **Terrain memory**, the last-seen CellData per **Explored cell**. It holds terrain only, with no unit ghosts and no `lastSeenTick`.
+  - It refreshes once at load and at the end of every tick (after Deaths), from the end-of-tick visible set. Invariant: visible ⊆ explored, and every visible cell's entry is live.
+  - Neutral is seeded with the full Grid, then goes stale like everyone else (closes 25's open question).
+  - Map bounds are public, and off-map is the Blocking sentinel for everyone ([ADR 0002](docs/adr/0002-out-of-bounds-cell-sentinel.md)).
+  - The accessor is a type distinct from Grid: `cellAt(cell): CellData | null`, where null = unexplored.
+  - The Behaviour view and the Faction view also expose `isVisible(cell)`, for three-state fog. This amends [22](issues/22-behavior-interface.md) and [37](issues/37-faction-view-observer-view.md).
+  - Terrain memory lives on `Faction` as serialisable sim state (amends [23](issues/23-faction-ownership-model.md)), and its layout is contract-only.
+  - New CONTEXT terms: **Terrain memory**, **Explored cell**.
+- [28 - Fill-percentage function contract](issues/28-fill-percentage-function-contract.md) — Moot per [18](issues/18-unit-individual-value-schema.md): fill is `health / maxHealth(faction)`.
+- [29 - Mesh & sub-mesh customization](issues/29-mesh-submesh-customization.md) — A unit's appearance reads **Observable fields** only, for every unit, so it looks the same to every viewer. Private own-unit cues go to UI.
+  - `maxHealth` becomes an Observable field, derived by the engine when it builds the view. Without it, an enemy's fill couldn't be computed (amends [22](issues/22-behavior-interface.md) and [37](issues/37-faction-view-observer-view.md)).
+  - There's no customization hook until a concrete case exists.
+  - `UnitTypeVisual` = `{ id, createMesh(scene) }`: one mesh, all of it fills, built synchronously in code from geometric shapes. No asset files, ever (amends [17](issues/17-unittype-config-schema.md) and [ADR 0004](docs/adr/0004-unittype-sim-render-split.md)).
+  - The mesh is normalised: its X/Z footprint fits inside a radius-1 circle, and the Renderer scales it by `collisionRadius / 1000`. Renderer startup checks every visual eagerly and throws on any vertex outside the circle.
+  - Origin at the footprint centre, base at Y=0, front at +X, rotated by Heading.
+  - Collision stays circle-only. Box shapes were rejected: one that turns with Heading reopens movement and collision, and a mesh that rotates would leave one that never turns.
+  - New CONTEXT term: **Observable field**.
+- [27 - Fill rendering technique](issues/27-fill-rendering-technique.md) — The fill rises height-linearly from the base, with exact endpoints. The look ("★ Chosen look" in [prototypes/tea-light-fill.html](prototypes/tea-light-fill.html)) was picked after research [38](issues/38-research-minimalist-dark-unit-rendering.md):
+  - Flat Minimal units: lighter left side, darker right side relative to the screen, top shaded by the light.
+  - A see-through milky-white empty part (opacity 0.25), the same for every faction.
+  - The sun follows the camera facing (35° elevation, direction 195). Units cast crisp full-silhouette shadows.
+  - Technique: a hand-written ShaderMaterial and two thin-instance groups per UnitType from the same mesh. The solid group draws the filled part and the fill surface. The see-through group draws the shell, blended, with no depth write and **no sorting**; that holds only while the empty part has no faction tint.
+  - Per instance: the matrix plus a `vec4` (faction colour including the conversion blend, and fill).
+  - The fill edge is smoothed in the shader, because discarded pixels get no MSAA.
+  - Amends [24](issues/24-faction-color-config.md) (Neutral almost white) and [ADR 0005](docs/adr/0005-health-replaces-energy.md) ("equally full" now means the same relative height).
+  - Spawned [39](issues/39-unit-motion-visual-hop-roll.md) (hop or roll), [40](issues/40-death-visual-sink.md) (death sink) and [41](issues/41-terrain-rendering-prototype.md) (terrain).
+- [38 - Research: minimalist dark-theme unit rendering](issues/38-research-minimalist-dark-unit-rendering.md) — Covered Mini Motorways, Outhold, Mini Metro, rymdkapsel, Auralux, Eufloria and Osmos; most rendering details were inferred from screenshots. Findings: flat shading with 2–3 discrete face tones, a dark neutral ground, colour only on objects, and a light fixed relative to the screen. Seven candidate looks fed [27](issues/27-fill-rendering-technique.md).
+- [30 - Sim/render module boundary](issues/30-sim-render-module-boundary.md) — **SimCore runs in a Web Worker** in the browser build ([ADR 0012](docs/adr/0012-simcore-in-web-worker.md)), which makes [ADR 0011](docs/adr/0011-players-receive-only-faction-view.md) physical. Headless runs call SimCore directly.
+  - The view is **pure serialisable data**, posted **in full every Tick**: grid data as transferable typed arrays, units and Flags as plain arrays. `cellAt`/`isVisible` become receiver-side helpers (amends [26](issues/26-fog-state-representation.md)).
+  - The Worker owns the tick clock. The Renderer **interpolates** between the last two views (one tick behind, no extrapolation).
+  - **Inputs phase:** Player inputs that arrive during tick N are applied first in tick N+1, in `(factionId, arrival order)`, and stamped with that tick for replay. Tick order: Inputs → Recruitment → Behaviours → commit → Effects → Movement → Deaths → Terrain memory refresh (amends [22](issues/22-behavior-interface.md)).
+  - Each AI Player runs in its own Worker, with the same protocol as the human client.
+  - Unit container: one `Map<UnitId, Unit>`. Insertion order = ascending `UnitId`.
+  - The view gains a **`deaths`** list (killed this tick, in the end-of-tick Visible set), because no view ever shows a unit at health 0 (amends [37](issues/37-faction-view-observer-view.md), resolves [40](issues/40-death-visual-sink.md)'s signal).
+  - Per-unit Renderer state lives in a Renderer `Map<UnitId, …>` that drops entries on vanish ([24](issues/24-faction-color-config.md), [39](issues/39-unit-motion-visual-hop-roll.md), [40](issues/40-death-visual-sink.md)).
+  - Fog: geometry from Terrain memory only, plus a per-tick fog texture. The look goes to [41](issues/41-terrain-rendering-prototype.md).
+  - New CONTEXT terms: **Tick**, **Player input**.
+  - Unblocks [31](issues/31-headless-cli-harness.md).
+- [31 - Headless/CLI harness](issues/31-headless-cli-harness.md) — SimCore exposes a **Match**: `createMatch(level, config, seed)` and `step(inputsByFaction) → tick`. The browser Worker, the CLI harness and future trainers are thin loops over it. Views are pulled on demand (`factionView(id)`, `observerView()`).
+  - Headless loop: due AI Players (per-Player `decisionInterval`, default 1) get their Faction view, `act` may return a Promise, all are awaited, inputs are ordered by (factionId, index) and applied next tick. No wall-clock.
+  - Seed is a uint32, drawn and recorded if omitted. Each AI gets `aiSeed = hash(matchSeed, factionId)` and must not use `Math.random` or the clock.
+  - Ends at a required `maxTicks` or an optional end predicate over the Observer view.
+  - AI Players come from a code registry keyed by `AiPlayerId`. Every player faction must be bound headless (`Idle` for a do-nothing opponent).
+  - One **Match config** schema serves browser and headless. CLI `run <match.json> [--seed] [--max-ticks] [--out]`.
+  - Output is one self-contained **Replay**: build id, seed, config, embedded level, stamped inputs, state-hash checkpoints every `HASH_INTERVAL` ticks, end reason. Replays refuse other builds and throw at the first divergent checkpoint.
+  - Fails loudly: AI or SimCore errors abort with a partial Replay and a non-zero exit. Headless invalid inputs abort too (the browser still drops them, per [30](issues/30-sim-render-module-boundary.md)).
+  - New CONTEXT terms: **Match**, **Match config**, **Replay**.
+  - Unblocks [32](issues/32-batch-execution-training.md).
+- [32 - Batch execution for training](issues/32-batch-execution-training.md) — A **Batch** is an offline rollout generator. Online trainers drive `Match.step` themselves, with no protocol for them.
+  - Input is one Match config × N seeds: `batch <match.json> --games N [--seed base] [--concurrency K] [--timeout s] [--recorder id] [--out dir]`. Game i gets seed `base + i`, so seeds never collide. A config that sets `seed` is a load error.
+  - Each game runs 31's `run` in its own child process, at most K at once (default: the CPU count). This isolates throws, hangs, OOM and native crashes, and K never affects results.
+  - `--timeout` is optional. On expiry the game is SIGKILLed and marked `timeout`, with no Replay promised.
+  - **Fail fast:** the first failure stops scheduling new games, in-flight games finish, and the exit is non-zero. There is no resume, since a new build invalidates old Replays.
+  - Per-tick logs come from a pluggable **Recorder** (a `RecorderId` registry with factory `(outDir)`). It's called with `record(tick, factionId, view, inputs)` at each AI decision, plus `end`. It's read-only, and an error fails the game. It runs on `replay` too, so logs can be re-extracted on the same build. Reward is not engine code.
+  - Output is `<out>/batch.json`, rewritten atomically, with per-game seed and status (`ok|error|timeout|crash|skipped`), plus `<out>/<i>/` holding the Replay and Recorder files.
+  - Amends [31](issues/31-headless-cli-harness.md): `run --recorder` and `replay <file> [--recorder]`.
+  - New CONTEXT terms: **Batch**, **Recorder**.
+- [33 - Testing strategy & scope](issues/33-testing-strategy-scope.md) — 33 is the **central test catalogue**. Every test case lives there as `T<ticket>.<n>`, and each ticket's Testing Decisions only points to it. Superseded entries are deleted.
+  - Five layers: **Unit** (one pure function), **Scenario** (`createMatch` + step on fixture levels), **Property** (seeded random scenes, brute-force oracles, invariants), **Harness** (CLI/replay/batch as real processes) and **Renderer** (pure math in Node, GPU in Chromium).
+  - Tooling: Vitest 4 projects, with Browser Mode (Playwright, Chromium/SwiftShader) for GPU checks and fast-check for properties. One `npm test` runs everything on every push.
+  - **Fully unit tested** = every catalogue ID has a passing test that names it, plus 100% line+branch coverage on SimCore. The Renderer has no coverage gate.
+  - Principles: exact integers in SimCore, never assert tunable constants, test our contract and not Babylon's, brute force is the oracle, every random input is seeded.
+  - **The UnitType registry is injected**: `createMatch(registry, level, config, seed)`, and `UnitTypeId` is an enum per registry ([ADR 0013](docs/adr/0013-unittype-registry-injected.md), amends [17](issues/17-unittype-config-schema.md) and [31](issues/31-headless-cli-harness.md)). The CLI's main is `runCli(argv, registries)`, and a test entry passes fixture AIs, Recorders and UnitTypes.
+  - Single-Behaviour tests build a fixture world and get their view from the real view function. A contract suite checks every game Behaviour for purity and well-formed results.
+  - GPU checks are relational pixel samples, with no screenshot goldens. One test checks that a Node run and a Chromium Worker run produce the same hashes.
+  - CONTEXT: **UnitTypeId** and **Match** updated.
+- [34 - Pathfinding](issues/34-pathfinding.md) — The pathfinder routes on the faction's **Terrain memory**, never the live Grid ([ADR 0014](docs/adr/0014-pathfinder-routes-on-terrain-memory.md)). Unexplored cells are passable at a cost.
+  - 8-connected grid A*, no corner cutting. Step cost = `floor(b · fogFactor) + dangerCost · danger + crowdCost · crowd`.
+  - It's a contract, not an algorithm: minimum cost against a Dijkstra oracle, deterministic, `≤ width × depth` expansions asserted. There's no cap.
+  - **PathStyle** is an integer gradient `{ fogCost, dangerCost, crowdCost }` from the Behaviour, not an enum (amends [19](issues/19-movement-model.md)). Presets are per type for now. Attributes go to new ticket [42](issues/42-behaviour-attributes.md).
+  - `dangerRadius(unit, faction)` returns `sightRange` for now.
+  - The path is string-pulled with a `collisionRadius` sweep. A waypoint is passed once the sweep to the next one clears (amends 19).
+  - `collisionRadius ≤ 450` (amends [21](issues/21-collision-unit-vs-height1-cell.md)). Load assert `accel · ALIGN_SAFETY ≤ 500 − r`: giants must be heavy.
+  - A known-Blocking target is Unreachable at once. A stuck re-path treats stationary visible units as blocking, so an overcrowded target is Unreachable.
+  - New engine field `repathPending`, set by a changed intent, being stuck, a nearby memory change (except unexplored→walkable) or Conversion.
+  - New **Pathing** phase: Inputs → Recruitment → Behaviours → commit → Effects → Pathing → Movement → Deaths → Terrain memory refresh (amends [22](issues/22-behavior-interface.md), [30](issues/30-sim-render-module-boundary.md)).
+  - Tests T34.1–22. New CONTEXT terms: **Pathing**, **Danger radius**, **Crowding**. **PathStyle**, **Path**, **CollisionRadius**, **Weight** and **MoveOutcome** are updated.
+- [35 - Morph & runtime spawn](issues/35-morph-runtime-spawn.md) — A unit only morphs itself, via a new `BehaviourResult.morph?: UnitTypeId` self field (not an Effect). It's resolved in the Effects phase at the unit's id slot, interleaved with Spawn Effects.
+  - A Tech-forced morph goes through the Behaviour too. It re-requests until it succeeds, so the engine has one path and no pending state.
+  - **A morph keeps the `UnitId`** ([ADR 0015](docs/adr/0015-morph-keeps-unitid.md)). `typeId` becomes mutable and `state` resets to `initialState()`. This reverses [18](issues/18-unit-individual-value-schema.md), and 22's anchor move is moot.
+  - It keeps position, heading, faction, `flagAssignment` and `moveIntent`. Health is absolute, clamped to the new max (never raised). Speed is clamped, and `repathPending` re-plans with the new radius in the same tick.
+  - The fit check comes first and covers units and walls. A wall-block uses the `fitRadius` move. A unit-block is **refused** per tick, with no engine state and no yield, and waiting forever is OK. Retry, give-up and moving away are up to the Behaviour.
+  - Spawn Effect `{ typeId, position, heading? }`: emitter's faction, exact position, one fit check, no search and no outcome feedback. Spawns have conditions, not costs.
+  - Renderer: one rule. The scale tweens over `MORPH_TWEEN_MS`, with a dithered cross-fade between old and new mesh (no sorting, so [27](issues/27-fill-rendering-technique.md) holds). A same-shape morph reads as a pure size change.
+  - Amends [18](issues/18-unit-individual-value-schema.md), [21](issues/21-collision-unit-vs-height1-cell.md), [22](issues/22-behavior-interface.md), [27](issues/27-fill-rendering-technique.md), [30](issues/30-sim-render-module-boundary.md) and [ADR 0009](docs/adr/0009-units-never-overlap.md). Tests T35.1–13. New CONTEXT terms: **Morph**, **Spawn**.
+- [36 - Indirect control: AI-training benefits](issues/36-indirect-control-ai-benefits.md) — The AI-training benefits that indirect control causes become reasons in [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md):
+  - Player inputs don't scale with army size (possible Flag placements still grow with units and map size).
+  - A low decision cadence suits Flags (+1 recruit per tick, and remove + place starts recruitment over). Doctrine is the exception.
+  - No superhuman micro. This replaces parity as a reason; parity stays a consequence and comes from [23](issues/23-faction-ownership-model.md)/[30](issues/30-sim-render-module-boundary.md)/[ADR 0011](docs/adr/0011-players-receive-only-faction-view.md).
+  - Dropped: compact replays (determinism causes them), engine reasons (autonomy is game design only) and expressiveness as a cost.
+  - New consequence: credit assignment is harder for AI training.
+  - Spawned [43](issues/43-doctrine-change-rate.md) (Doctrine change rate). No new CONTEXT terms, no tests.
+- [42 - Traits](issues/42-behaviour-attributes.md) — A unit's personality is a set of **Traits** in a common Unit field `traits`, not in UnitState ([ADR 0016](docs/adr/0016-traits-common-unit-field.md)):
+  - Catalogue (mental only): `courage`, `sociability`, `loyalty`, `charisma`, each an integer `0–1000`, which every unit has.
+  - Rolled at every Spawn (level load included) from the type's `traitRanges` as a 3-draw bell curve. A Spawn Effect may hand over `traits?` instead.
+  - Fixed for life. A Morph and a Conversion keep them raw. Changing moods are UnitState.
+  - A Morph copies same-named top-level UnitState fields into the new `initialState()`. Field names mean the same in every type.
+  - Not Observable: own faction only.
+  - Monotonic contracts for Doctrine parameters and for each trait. No shared formula.
+  - Amends [17](issues/17-unittype-config-schema.md), [18](issues/18-unit-individual-value-schema.md), [22](issues/22-behavior-interface.md), [23](issues/23-faction-ownership-model.md), [34](issues/34-pathfinding.md), [35](issues/35-morph-runtime-spawn.md). Tests T42.1–9, plus T35.1, T35.7 and T37.2 edited. New CONTEXT term: **Trait**.
+- [41 - Terrain rendering](issues/41-terrain-rendering-prototype.md) — Answered. Look values were tuned in [prototypes/terrain.html](prototypes/terrain.html) (block height 1.0, `DIM` 0.5, fog fade 600 ms). Maps are expected far beyond 256², so everything scales by chunk and by screen.
+  - Every Blocking cell is drawn as one same-height block. Block height is tuned in the prototype (1.0 vs 0.5).
+  - A block gets a side face wherever its neighbour has no block drawn, unexplored and off-map included. Faces are per-cell-edge quads with no internal faces, which removes the seams. Floor goes only on explored non-Blocking cells, and everything else is void.
+  - The unit shader discards world Y < 0. That clip, not the floor, hides [40](issues/40-death-visual-sink.md)'s sinking corpse.
+  - 64×64 chunk meshes. Only dirty chunks are rebuilt, and a border change also dirties the neighbour.
+  - Fog: `mix(lit, VOID, k)` with `k` = 1 unexplored / `DIM` explored / 0 visible. Bilinear ±0.5 cell, fading over 600 ms (longer than a tick, so a fading cell continues from the shade it shows when the next tick arrives). One 66×66 texture per chunk (with a border), uploaded only on screen. Amends [30](issues/30-sim-render-module-boundary.md) and [26](issues/26-fog-state-representation.md).
+  - The sun shadow map is fitted to the camera view each frame and texel-snapped.
+  - "Unexplored", not "hidden" (CONTEXT: **Explored cell** Avoid list updated). Renderer prose uses block / block top / block face / floor, never "wall". Tests T41.1–11.
+- [40 - Death visual](issues/40-death-visual-sink.md) — Answered. A dead unit leaves a **Corpse**, which is Renderer-only, has no body and blocks nothing. The fill drains over 500 ms, then a 1 s wait, then a 1500 ms sink `y = −k²` to below the floor with grey out to lit floor (shadow included). Tuned in [prototypes/terrain.html](prototypes/terrain.html).
+  - Timed in sim time (`(renderTick − deathTick) × tickMs`), so pause and game speed apply. The drain starts at the death tick, from the last fill drawn.
+  - Drawn only for units the viewer already had on screen. It keeps drawing if its cell goes into fog.
+  - `deaths` stays in the Faction view: it tells "killed" from "left sight".
+  - A unit dying mid-hop freezes at its hop height and sinks from there (amends [39](issues/39-unit-motion-visual-hop-roll.md)). New CONTEXT term: **Corpse**.
+- [44 - Flag look](issues/44-flag-look-prototype.md) — Answered 2026-12-06. Signed off in [prototypes/flag2.html](prototypes/flag2.html), with the options tried in [prototypes/flags.html](prototypes/flags.html).
+  - Per Flag: a thin ground ring (Cell anchors on a known cell only), a light beam in Faction colour, and above it a spinning hexagon coin. The coin is a solid frame around a see-through pane, and a flat kind symbol sits on both faces of the pane. Symbols: Attack = sword with a flat handle, Guard = heater shield with a rim, Persuade = speech bubble, Explore = eye.
+  - The coin hovers 2.5 above the floor, on a unit too (the unit's height doesn't matter, and there is no ring). Not drawn: assigned count, marks on assigned units, volume.
+  - Appearing: a ghost at once, solid when confirmed. Fade in is the fade-out reversed (grow or shrink between 40 % and full size), 350 ms, for every cause.
+  - Kinds: Attack, Guard, Persuade, Explore (Patrol merged into Guard). Every kind: get as close to the anchor as possible, then roam within `FLAG_ROAM_RANGE` = 4 cells. Explore completes on arrival or Unreachable first.
+  - Amends [22](issues/22-behavior-interface.md): Guard is the only kind that may anchor to a unit, one Flag per anchor per faction, **Flag completion** by an assigned unit, the kinds and the roaming rule. Tests T44.1–4.
+- [43 - Doctrine change rate](issues/43-doctrine-change-rate.md) — Resolved 2026-12-06. **No limit:** fast Doctrine switching stays an accepted AI speed edge for now, with 0 special cases.
+  - Rejected: a cooldown (≥3 special cases, and it clashes with [31](issues/31-headless-cli-harness.md)'s strict inputs), a fixed delay (it doesn't limit the rate) and engine-side gradual adaptation (a new concept).
+  - Same rule for every Player. The Inputs phase and Replay are unchanged. A deferred item stays in "Not yet specified", with a cooldown as the fallback.
+  - [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md) wording updated. No new CONTEXT terms, no tests.
+- [45 - Sim tick rate](issues/45-sim-tick-rate.md) — Resolved 2026-12-06. **10 ticks/s**, one engine constant `TICK_MS = 100`, not a Match config value. A Replay needs nothing new, since the build id pins it.
+  - Speed cap ≈ `(2·minR − 2) × 10 / 1000` cells/s (3 cells/s at minR 150). Worst-case input delay is about 200 ms.
+  - **Game speed and pause are wall-clock only:** the Worker scales real time between ticks. They are not Player inputs, not in the Replay, and ignored headless.
+  - [43](issues/43-doctrine-change-rate.md) stands. Amends [41](issues/41-terrain-rendering-prototype.md) (600 ms fog fade = 6 ticks). Test T45.1. CONTEXT: **Tick** updated.
+- [46 - Starting-unit placement](issues/46-starting-unit-placement.md) — Resolved 2026-12-06. Starting units live in the **level JSON**, which also declares `playerFactions` N. Units use real FactionIds `0..N`, and the Match config must bind exactly `1..N`, with no mapping table.
+  - Unit entry `{ typeId, factionId, position: { x, z } (sub-units), heading? }`. The k-th entry gets `UnitId` k, which also fixes its Trait roll and tick order.
+  - An optional `startingState` sets per-faction Tech state and Doctrine, **Neutral included** (amends [23](issues/23-faction-ownership-model.md)). It applies before units are placed, and its shapes come from [53](issues/53-tech-tree-contents.md)/[54](issues/54-doctrine-params-flag-volumes-quota.md). No starting Flags.
+  - No extra rules for N = 0 or factions without units. Strict load errors as [14](issues/14-grid-cell-data-structure.md) (amended).
+  - Tests T46.1–5. New CONTEXT term: **Level**.
+- [47 - View size on huge maps](issues/47-view-size-huge-maps.md) — Resolved 2026-12-06. **Design size is 1024², and full views stay** ([30](issues/30-sim-render-module-boundary.md) unchanged). Measured at 1024² and 10 ticks/s: 2.1 MB, 1.5 ms copy and 1.9 ms dirty-chunk scan per tick. At 4096² it's 13 ms and 19 ms.
+  - The receiver finds dirty chunks and fading cells by comparing with the previous view. Larger maps load but may be slow. The fallback is chunk diffs on the wire.
+  - No tests, no CONTEXT terms.
+- [48 - Runtime terrain change](issues/48-runtime-terrain-change.md) — Resolved 2026-12-06. A **terrain Effect** `{ cell, height }` from a Behaviour, **height 0 or 1 only**, resolved in the Effects phase in (emitter id, index) order, so the last one wins.
+  - A raise is **refused** if any unit penetrates the cell (the same fit check as Spawn/Morph, [ADR 0009](docs/adr/0009-units-never-overlap.md)). An off-map cell or another height throws. The engine checks no range.
+  - Memory, fog and Pathing pick it up through the existing end-of-tick refresh and `repathPending`. No `lastSeenTick` yet.
+  - Renderer: the block rises or sinks over `TERRAIN_TWEEN_MS` of sim time, only if the cell is visible in both views. Otherwise it swaps instantly. The terrain shader discards Y < 0.
+  - Amends [14](issues/14-grid-cell-data-structure.md), [41](issues/41-terrain-rendering-prototype.md). Tests T48.1–8. No new CONTEXT terms.
+- [49 - Effect catalogue & combat](issues/49-effect-catalogue-combat.md) — Resolved 2026-12-06. The catalogue is **damage, heal, Spawn, terrain**, all in (emitter id, index) order. Morph and self-Conversion stay self fields.
+  - Damage and heal `{ target, amount }`: the engine checks well-formedness only (`amount` an integer ≥ 1, an id ever assigned). **Range, Line of sight and visibility are the Behaviour's contract.** A stale target (died in fog) is dropped silently.
+  - Heal clamps to `MaxHealth`, with plain arithmetic, so a later heal can save a unit that hit 0 this tick (death is end of tick).
+  - **Only damage is hostile** (dropped from Neutral emitters). There is no engine combat: movement never damages, and Danger radius stays at Sight range.
+  - Amends [22](issues/22-behavior-interface.md). Tests T49.1–5. No new CONTEXT terms.
+- [50 - "Make way" behaviour](issues/50-make-way-behaviour.md) — Resolved 2026-12-06. **A Behaviour pattern, with no engine change:** own units already see each other's `path`, `moveIntent` and `UnitState`, so a blocker can step aside, and a unit waiting to morph can announce it in its state. Own faction only in practice. It's **optional per UnitType**, not a contract. No tests, no CONTEXT terms.
+
+## Not yet specified
+
+- **Resolved** (checked 2026-12-06) by [30](issues/30-sim-render-module-boundary.md), [31](issues/31-headless-cli-harness.md), [32](issues/32-batch-execution-training.md) and [37](issues/37-faction-view-observer-view.md): the observation is the Faction view, `act(view) → inputs`, and encoding belongs to Recorder/AI code. The field layout is implementation. The Tech and Doctrine input formats go to [53](issues/53-tech-tree-contents.md) and [54](issues/54-doctrine-params-flag-volumes-quota.md). Was: AI player observation/action API shape. Interface only (no strategy) per scope. The action set is fixed by [22](issues/22-behavior-interface.md) and [23](issues/23-faction-ownership-model.md): Tech decisions, Doctrine changes, and placing or removing Flags (the same inputs as a human player). The observation is the faction's Faction view ([37](issues/37-faction-view-observer-view.md)). Timing and transport are settled by [30](issues/30-sim-render-module-boundary.md): the observation is a pure-data view posted every tick (typed arrays for grid data), and inputs are applied in the next tick's Inputs phase. Still open: the exact field layout of that encoding. Indirect control's training benefits and costs are settled by [36](issues/36-indirect-control-ai-benefits.md).
+- Tech tree contents and the Tech decision input format. [23](issues/23-faction-ownership-model.md) fixes only the contract. Planned mechanics are either-or choices, a tree, and reverts under certain conditions, iterated after playtesting. → [53](issues/53-tech-tree-contents.md) (deferred until first prototype)
+- Neutral → faction Conversion mechanism (and direct capture), deferred by [23](issues/23-faction-ownership-model.md). The Persuade Flag kind ([44](issues/44-flag-look-prototype.md)) depends on it. Traits aren't observable, so the persuader's charisma can only reach the target through an Effect it emits; the target's own loyalty is read by its Behaviour ([42](issues/42-behaviour-attributes.md)). → [52](issues/52-neutral-to-faction-conversion.md) (deferred until first prototype)
+
+- **Resolved** (checked 2026-12-06): both concrete cases were solved without a hook, hop or roll with a plain `motion` field ([39](issues/39-unit-motion-visual-hop-roll.md)) and the Corpse with one rule for every unit ([40](issues/40-death-visual-sink.md)). [29](issues/29-mesh-submesh-customization.md)'s rule stands: add a hook when a case needs one. Was: Per-type visual customization beyond fill (a hook, e.g. damage states keyed on the health ratio or motion visuals keyed on speed). [29](issues/29-mesh-submesh-customization.md) defers it until a concrete case appears. Inputs are limited to Observable fields. Concrete cases now exist: hop or roll while moving ([39](issues/39-unit-motion-visual-hop-roll.md)), and sinking into the ground on death ([40](issues/40-death-visual-sink.md)).
+- **Resolved** by [43](issues/43-doctrine-change-rate.md), kept here as a revisit note: Doctrine change rate limit. Accepted as an AI speed edge for now ([43](issues/43-doctrine-change-rate.md)). Revisit if the prototype shows that AI flip-switching decides matches. Fallback: a cooldown per faction × UnitType. A fixed delay doesn't limit the rate.
+- Doctrine parameter sets, Flag volumes, and the `flagQuota` formula. These are intentionally deferred until after the first prototype ([22](issues/22-behavior-interface.md)). Flag kinds are set by [44](issues/44-flag-look-prototype.md): Attack, Guard, Persuade, Explore. → [54](issues/54-doctrine-params-flag-volumes-quota.md) (deferred until first prototype)
+- Tech-modified `weight` and `collisionRadius`. Tech may later change both (whether radius derives from weight is open). Deferred by [34](issues/34-pathfinding.md). It has to solve growth into overlap ([ADR 0009](docs/adr/0009-units-never-overlap.md)), the `MAX_STEP`, alignment (`alignOk`) and `MAX_RADIUS` bounds over every Tech state, and radius becoming an Observable field (mesh scale, [29](issues/29-mesh-submesh-customization.md)). → [51](issues/51-tech-modified-weight-radius.md) (blocked by 53)
+
+## Out of scope
+
+- Win/lose/draw/match-end logic — a game-content concern, not an engine-design concern for this map.
+- The AI player's actual decision-making strategy/algorithm — only the plug-in interface is in scope; the strategy itself is a separate future effort.
+- Level authoring/generation tooling — the level *data structure* is in scope (see [08](issues/08-level-content-scope.md)); how levels get designed or procedurally generated is external.

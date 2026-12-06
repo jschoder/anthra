@@ -1,0 +1,1844 @@
+<!--
+  Flag look prototype for ticket 44. Documentation only, not engine code.
+  Built on prototypes/terrain.html (ticket 41): same terrain, fog, camera and unit look. Its death effects are left out.
+  Decisions it implements (issues/44-flag-look-prototype.md, Decisions):
+    a faint circle on the anchor cell, a solid 3D kind symbol hovering above it, spinning clockwise around the vertical axis,
+    symbols: Attack = sword, Guard = shield, Patrol = lantern, Persuade = open hand, Explore = spyglass,
+    faction colour, never dimmed by fog, no circle on a void cell, symbol underside above block height,
+    a Guard on a unit hovers over the unit with no circle, volume not drawn, one fade-out for every ending,
+    one Flag per anchor per faction (placing again replaces), only Guard may anchor to a unit (else the input is dropped).
+  Open choices, as toggles: assigned-count form, marks on assigned units, appearing (ghost or not), size at zoom.
+  Look variants after the research pass (plan 2026-12-06): floating spinning symbol, P1 projected glyph on the terrain,
+  P2 beam + flat icon, P3 disc + stalk + symbol, P4 flat icon when zoomed out, pulse on appear, details on hover.
+  The sim is faked: fixed quota 2, recruitment +1 per Flag per tick, straight-line moves, Explore completes on arrival
+  or after being stuck. Faction view = violet faction. Observer view = everything, no fog.
+  URL: ?n=256 sets the map size (n x n cells).
+-->
+<title>Flag Look Prototype 2</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --void: #141518;
+    --panel: #1d1f23ee;
+    --field: #0e0f11;
+    --line: #34373d;
+    --fg: #e6e3dc;
+    --muted: #8e9198;
+    --accent: #e0352b;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--void); color: var(--fg); font-family: var(--sans); overflow: hidden; }
+  #view { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+  .panel {
+    position: absolute;
+    left: calc(16px + env(safe-area-inset-left, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: min(320px, calc(100% - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height: calc(100% - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 12px 16px;
+    backdrop-filter: blur(6px);
+    box-sizing: border-box;
+  }
+  .panel summary { cursor: pointer; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; list-style: none; display: flex; justify-content: space-between; }
+  .panel summary::after { content: "–"; color: var(--muted); }
+  .panel:not([open]) summary::after { content: "+"; }
+  .body { display: grid; gap: 14px; padding-top: 12px; }
+  fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+  [hidden] { display: none !important; }
+  legend { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); padding: 0 0 6px; border-bottom: 1px solid var(--line); width: 100%; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; }
+  .row label { font-size: 12px; }
+  .row input[type=number] {
+    width: 76px; font: 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right;
+    color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px;
+  }
+  .row select { font: 12px var(--mono); color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; max-width: 170px; }
+  .row input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .actions button {
+    flex: 1 1 40%; font: 500 12px var(--sans); color: var(--fg);
+    background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 6px 0; cursor: pointer;
+  }
+  .actions button[aria-pressed=true] { border-color: var(--fg); background: #ffffff10; }
+  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #stats { font: 11px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; min-width: 0; font-variant-numeric: tabular-nums; }
+  .hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  #dump { width: 100%; min-height: 100px; font: 11px var(--mono); background: var(--field); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; box-sizing: border-box; }
+  #cross { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; pointer-events: none; opacity: 0.5;
+    background: linear-gradient(var(--fg), var(--fg)) center / 1px 100% no-repeat, linear-gradient(var(--fg), var(--fg)) center / 100% 1px no-repeat; }
+</style>
+
+<canvas id="view" tabindex="0"></canvas>
+<div id="cross" aria-hidden="true"></div>
+
+<details class="panel" id="panel" open>
+  <summary>Flags 2 (ticket 44)</summary>
+  <div class="body">
+    <div class="hint">WASD / arrows pan, wheel zoom, Q / E rotate. Placing acts on the cell under the centre cross, as the violet faction.</div>
+    <div id="controls" class="body" style="padding:0"></div>
+    <fieldset>
+      <legend>Place (violet faction)</legend>
+      <div class="row"><label for="kind">Kind</label>
+        <select id="kind"><option value="attack">Attack (sword)</option><option value="guard">Guard (shield)</option><option value="persuade">Persuade (open hand)</option><option value="explore">Explore (spyglass)</option></select></div>
+      <div class="actions">
+        <button id="placeCell" type="button">Place on centre cell</button>
+        <button id="placeUnit" type="button">Place on nearest own unit</button>
+        <button id="remove" type="button">Remove nearest Flag</button>
+      </div>
+      <div class="hint">On a unit only Guard is valid: any other kind is dropped by the sim, so its ghost fades.</div>
+    </fieldset>
+    <div class="actions">
+      <button id="pause" type="button" aria-pressed="false">Pause ticks</button>
+      <button id="exploreAll" type="button">Explore whole map</button>
+      <button id="copy" type="button">Copy values</button>
+    </div>
+    <div id="stats" aria-live="off"></div>
+    <textarea id="dump" readonly hidden aria-label="Current values"></textarea>
+  </div>
+</details>
+
+<script src="https://cdn.jsdelivr.net/npm/earcut@2.2.4/dist/earcut.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/babylonjs@7.0.0/babylon.js"></script>
+<script>
+(function () {
+  const controls = document.getElementById('controls');
+  const groups = {};
+  const group = g => {
+    if (groups[g]) return groups[g];
+    const fs = document.createElement('fieldset');
+    const lg = document.createElement('legend'); lg.textContent = g; fs.appendChild(lg);
+    controls.appendChild(fs);
+    return groups[g] = fs;
+  };
+  const v = {}, inputs = {}, onParam = {};
+
+  // Symbol options per kind (id, label). The first is the default.
+  const SYMBOL_OPTS = {
+    attack: [['sword', 'Sword'], ['swordFlatHandle', 'Sword, flat handle'], ['swordDagger', 'Sword, reference image'], ['swordBroad', 'Sword, broad + fuller'], ['swordRidge', 'Sword, two-tone ridge'], ['swordLeaf', 'Sword, leaf blade'],
+      ['swordCurved', 'Sword, curved'], ['swordsCrossed', 'Crossed swords'], ['claws', 'Claw marks'], ['fist', 'Fist'], ['bolt', 'Lightning bolt'], ['burst', 'Burst']],
+    guard: [['heater', 'Heater shield'], ['round', 'Round shield'], ['heaterRim', 'Heater, rim'], ['heaterCross', 'Heater, cross cut'],
+      ['heaterRidge', 'Heater, two-tone ridge'], ['helmet', 'Helmet'], ['stopPalm', 'Stop palm']],
+    persuade: [['hand', 'Open hand'], ['heart', 'Heart'], ['speech', 'Speech bubble'], ['handshake', 'Handshake'], ['olive', 'Olive branch'],
+      ['chalice', 'Chalice (round)'], ['goblet', 'Goblet (round)'], ['chaliceFlat', 'Chalice (flat, gems)'], ['moneybag', 'Money bag'],
+      ['moneybagCoin', 'Money bag + coin']],
+    explore: [['spyglass', 'Spyglass'], ['compass', 'Compass'], ['map', 'Rolled map'], ['eye', 'Eye'], ['eye10', 'Eye, 10% wider'], ['eye20', 'Eye, 20% wider'], ['eye30', 'Eye, 30% wider'], ['compassRose', 'Compass rose'],
+      ['compassNeedle', 'Compass ring + needle'], ['compassStar', 'Compass star in ring'], ['binoculars', 'Binoculars'], ['boot', 'Boot']],
+  };
+  // ---- Set in stone for this copy: floating spinning symbol on a hexagon coin, thin ground ring, light beam on,
+  // no assigned count (glyph and P2 beam sizes are unused, kept for the shared code)
+  Object.assign(v, { look: 'spin', coin: 'hex', circleStyle: 'ring', lightBeam: 'on', countMode: 'none', details: 'always',
+    glyphSize: 0.9, beamWidth: 0.06 });
+  // ---- Choices still open in 44, plus the view (group, key, label, options, default)
+  const CHOICES = [
+    ['Look', 'farIcon', 'P4 Flat icon when zoomed out', [['off', 'Off'], ['on', 'On']], 'off'],
+    ['Look', 'pulse', 'Pulse when it appears', [['off', 'Off'], ['on', 'On']], 'off'],
+    ['Symbols', 'sym_attack', 'Attack', SYMBOL_OPTS.attack, 'swordFlatHandle'],
+    ['Symbols', 'sym_guard', 'Guard', SYMBOL_OPTS.guard, 'heaterRim'],
+    ['Symbols', 'sym_persuade', 'Persuade', SYMBOL_OPTS.persuade, 'speech'],
+    ['Symbols', 'sym_explore', 'Explore', SYMBOL_OPTS.explore, 'eye'],
+    ['Open choices', 'appear', 'Appearing', [['ghost', 'Ghost at once'], ['confirm', 'Nothing until confirmed']], 'ghost'],
+    ['Open choices', 'zoomMode', 'Size at zoom', [['world', 'World size'], ['minpx', 'Minimum screen size']], 'world'],
+    ['View', 'view', 'View', [['A', 'Faction view (violet)'], ['obs', 'Observer view']], 'A'],
+  ];
+  CHOICES.forEach(([g, key, label, opts, def]) => {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<label for="c_${key}">${label}</label><select id="c_${key}">` +
+      opts.map(([val, txt]) => `<option value="${val}"${val === def ? ' selected' : ''}>${txt}</option>`).join('') + '</select>';
+    group(g).appendChild(row);
+    const sel = row.querySelector('select');
+    v[key] = def;
+    const set = x => { sel.value = x; v[key] = sel.value; if (onParam[key]) onParam[key](); };
+    sel.addEventListener('change', () => set(sel.value));
+    inputs[key] = { set, def };
+  });
+
+  // ---- Numbers (group, key, label, slider min, slider max, step, default)
+  const PARAMS = [
+    ['Look',      'farZoom',    'P4 flat icon beyond (cells visible)',       6,    64,   1, 64],
+    ['Light beam', 'lbOpacity', 'Opacity',                                   0,    1,    0.01, 0.4],
+    ['Light beam', 'lbSat',     'Colour (0 white, 1 faction colour)',        0,    1,    0.01, 1],
+    ['Light beam', 'lbHeight',  'Height (cells)',                            0.5,  12,   0.01, 2.7],
+    ['Light beam', 'lbFade',    'Fade-out length at the top (0 none)',       0,    12,   0.01, 2],
+    ['Light beam', 'lbWidth',   'Width (cells)',                             0.02, 5,    0.01, 0.08],
+    ['Light beam', 'lbSide',    'Fade to the sides (0 hard edge, 1 from the centre)', 0, 1, 0.01, 0.47],
+    ['Light beam', 'lbLight',   'Light cast on the terrain (0 none)',        0,    2,    0.01, 0.4],
+    ['Coin',      'coinRatio',  'Symbol size on the coin (share of its width)', 0.2, 1,  0.01, 0.5],
+    ['Coin',      'coinThick',  'Coin thickness (symbol box = 1)',           0.01, 0.5,  0.005, 0.3],
+    ['Coin',      'indentSize', 'Indentation size (share of the coin)',      0.3,  0.98, 0.01, 0.85],
+    ['Coin',      'indentDepth', 'Indentation depth (symbol box = 1)',       0,    0.25, 0.005, 0.125],
+    ['Coin',      'frameOpacity', 'Coin frame opacity',                      0,    1,    0.01, 0.6],
+    ['Coin',      'coinBright', 'Brightness: coin',                          0,    2,    0.01, 0.8],
+    ['Coin',      'indentBright', 'Brightness: indentation',                 0,    2,    0.01, 0.25],
+    ['Coin',      'symBright',  'Brightness: symbol',                        0,    2,    0.01, 0.8],
+    ['Flag look', 'spinDeg',    'Spin (°/s, clockwise from above)',          0,    360,  1, 98],
+    ['Flag look', 'symbolSize', 'Symbol size (world, fits a box this big)',  0.3,  5,    0.01, 0.62],
+    ['Flag look', 'symbolOpacity', 'Symbol + window opacity',             0,    1,    0.01, 0.62],
+    ['Flag look', 'fuzz',       'Fuzziness (soft halo)',                     0,    1,    0.01, 0.31],
+    ['Flag look', 'hover',      'Coin underside above ground',               0.5,  5,    0.01, 2.5],
+    ['Flag look', 'circleR',    'Ground circle radius (cells)',              0.1,  0.7,  0.01, 0.2],
+    ['Flag look', 'circleA',    'Ground circle opacity',                     0,    1,    0.01, 0.4],
+    ['Flag look', 'minPx',      'Minimum symbol size (px, if chosen)',       8,    80,   1, 80],
+    ['Flag look', 'ghostA',     'Ghost opacity',                             0,    1,    0.01, 0.34],
+    ['Flag look', 'fadeOutMs',  'Fade in and out (ms)',                      0,    2000, 10, 350],
+    ['Sim',       'tickRate',   'Ticks per second',                          1,    20,   1, 5],
+    ['Sim',       'inputDelay', 'Ticks until the view confirms an input',    1,    10,   1, 1],
+  ];
+  // Terrain values are settled (no sliders)
+  Object.assign(v, { blockH: 1.0, dim: 0.5, fadeMs: 600, shadowStr: 0.45 });
+  PARAMS.forEach(([g, key, label, min, max, step, def]) => {
+    const row = document.createElement('div'); row.className = 'row';
+    const id = 'p_' + key;
+    row.innerHTML = `<label for="${id}_n">${label}</label>
+      <input id="${id}_n" type="number" step="any" value="${def}" inputmode="decimal">
+      <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${def}" aria-label="${label}">`;
+    group(g).appendChild(row);
+    const range = row.querySelector('input[type=range]'), num = row.querySelector('input[type=number]');
+    const set = (x, from) => {
+      if (!Number.isFinite(x)) return;
+      v[key] = x;
+      if (from !== range) range.value = x;
+      if (from !== num) num.value = +x.toFixed(6);
+      if (onParam[key]) onParam[key]();
+    };
+    range.addEventListener('input', () => set(Number(range.value), range));
+    num.addEventListener('input', () => { if (num.value !== '') set(Number(num.value), num); });
+    num.addEventListener('change', () => { if (num.value === '') num.value = v[key]; });
+    v[key] = def;
+    inputs[key] = { set, def };
+  });
+
+  // ---- Map: 1 cell = 1 world unit, cell (x, z) spans [x, x+1) x [z, z+1). height 1 = Blocking.
+  const N = Math.max(64, Math.min(4096, parseInt(new URLSearchParams(location.search).get('n'), 10) || 128));
+  const W = N, D = N, C = W >> 1;
+  const height = new Uint8Array(W * D);
+  let seed = 44;
+  const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const setBlock = (x, z, h) => { if (x >= 0 && z >= 0 && x < W && z < D) height[z * W + x] = h; };
+  for (let k = 0; k < W * D / 180; k++) {            // scattered blobs
+    const w = 1 + (rnd() * 8 | 0), d = 1 + (rnd() * 8 | 0), x0 = rnd() * (W - w) | 0, z0 = rnd() * (D - d) | 0;
+    for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) setBlock(x, z, 1);
+  }
+  // Start area: cleared, then fixed test features (as in terrain.html)
+  for (let z = C - 15; z < C + 15; z++) for (let x = C - 15; x < C + 15; x++) setBlock(x, z, 0);
+  for (let x = C - 12; x <= C + 12; x++) { setBlock(x, C + 5, 1); setBlock(x, C + 7, 1); } // 1-cell corridor at z = C+6
+  for (let x = C - 12; x <= C + 12; x++) if (x !== C) setBlock(x, C - 6, 1);           // long face run
+  for (let z = C - 2; z <= C; z++) for (let x = C + 6; x <= C + 8; x++) setBlock(x, z, 1); // 3x3 block
+  setBlock(C - 6, C, 1);
+
+  // ---- Violet faction's view: Terrain memory (0 unexplored, 1 floor, 2 Blocking), visible mask, fog amounts k
+  const mem = new Uint8Array(W * D), vis = new Uint8Array(W * D);
+  const kPrev = new Uint8Array(W * D).fill(255), kNew = new Uint8Array(W * D).fill(255);
+  let visList = [], fading = [];
+  const inFade = new Uint8Array(W * D);
+  const dimByte = () => Math.round(v.dim * 255);
+  // What the drawn terrain is built from: the violet Terrain memory, or the whole Grid in the Observer view
+  const cellMem = i => v.view === 'obs' ? (height[i] ? 2 : 1) : mem[i];
+
+  // ---- Chunks
+  const CH = 64, NCX = Math.ceil(W / CH), NCZ = Math.ceil(D / CH);
+  const chunks = new Array(NCX * NCZ).fill(null);
+  const dirty = new Set();
+  function markDirty(x, z) {
+    const cx = (x / CH) | 0, cz = (z / CH) | 0;
+    dirty.add(cz * NCX + cx);
+    if (x % CH === 0 && cx > 0) dirty.add(cz * NCX + cx - 1);
+    if (x % CH === CH - 1 && cx < NCX - 1) dirty.add(cz * NCX + cx + 1);
+    if (z % CH === 0 && cz > 0) dirty.add((cz - 1) * NCX + cx);
+    if (z % CH === CH - 1 && cz < NCZ - 1) dirty.add((cz + 1) * NCX + cx);
+  }
+
+  // ---- Engine, scene, camera
+  const canvas = document.getElementById('view');
+  const engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+  const scene = new BABYLON.Scene(engine);
+  const VOID = BABYLON.Color3.FromHexString('#141518');
+  scene.clearColor = new BABYLON.Color4(VOID.r, VOID.g, VOID.b, 1);
+  scene.skipPointerMovePicking = true;
+
+  const ALPHA0 = -3 * Math.PI / 4;
+  const cam = new BABYLON.ArcRotateCamera('cam', ALPHA0, Math.acos(1 / Math.sqrt(3)), 300, new BABYLON.Vector3(C, 0, C), scene);
+  cam.mode = BABYLON.Camera.ORTHOGRAPHIC_CAMERA;
+  cam.minZ = 1; cam.maxZ = 1000;
+  let cellsVisible = 24;
+  const ZOOM_MIN = 6, ZOOM_MAX = 64;
+  function frame() {
+    const half = cellsVisible / 2;
+    const aspect = engine.getRenderHeight() / Math.max(1, engine.getRenderWidth());
+    cam.orthoLeft = -half; cam.orthoRight = half;
+    cam.orthoTop = half * aspect; cam.orthoBottom = -half * aspect;
+  }
+  frame();
+
+  // ---- Lights (values from tickets 27 and 41)
+  const hemi = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+  hemi.intensity = 0.42;
+  hemi.diffuse = BABYLON.Color3.FromHexString('#c9ccd4');
+  hemi.groundColor = BABYLON.Color3.FromHexString('#1a1b1f');
+  hemi.specular = BABYLON.Color3.Black();
+  const sun = new BABYLON.DirectionalLight('sun', new BABYLON.Vector3(-0.35, -1, 0.55), scene);
+  sun.intensity = 0.55;
+  sun.specular = BABYLON.Color3.Black();
+  sun.autoUpdateExtends = false;
+  sun.autoCalcShadowZBounds = false;
+  sun.shadowOrthoScale = 0;
+  const SUN_ELEV = 35, SUN_AZ = 195;
+  const sideLight = new BABYLON.DirectionalLight('side', new BABYLON.Vector3(1, 0, 0), scene);
+  sideLight.specular = BABYLON.Color3.Black();
+  sideLight.diffuse = BABYLON.Color3.FromHexString('#c9ccd4');
+  sideLight.intensity = 0.1;
+
+  const SHADOW_RES = 2048;
+  const shadows = new BABYLON.ShadowGenerator(SHADOW_RES, sun);
+  shadows.usePercentageCloserFiltering = true;
+  shadows.filteringQuality = BABYLON.ShadowGenerator.QUALITY_HIGH;
+  shadows.bias = 0.00005;
+  shadows.transparencyShadow = true;
+
+  // ---- Terrain material: StandardMaterial + fog plugin, one material per chunk mesh (per-chunk fog texture)
+  const FLOOR_COLOR = BABYLON.Color3.FromHexString('#3a3d42'), BLOCK_COLOR = BABYLON.Color3.FromHexString('#43464c');
+  const FOG = { t: 1, on: 1 };
+  class TerrainFogPlugin extends BABYLON.MaterialPluginBase {
+    constructor(material, chunk) {
+      super(material, 'TerrainFog', 200, { TFOG: false });
+      this.chunk = chunk;
+      this._enable(true);
+    }
+    prepareDefines(defines) { defines.TFOG = true; }
+    getClassName() { return 'TerrainFogPlugin'; }
+    getSamplers(samplers) { samplers.push('tfogTex', 'gData', 'lData', 'gKind0', 'gKind1', 'gKind2', 'gKind3'); }
+    getUniforms() {
+      return {
+        ubo: [{ name: 'tfogOrigin', size: 2, type: 'vec2' }, { name: 'tfogT', size: 1, type: 'float' },
+          { name: 'tfogOn', size: 1, type: 'float' }, { name: 'tfogVoid', size: 3, type: 'vec3' },
+          { name: 'gCount', size: 1, type: 'float' }, { name: 'gSize', size: 1, type: 'float' },
+          { name: 'gUp', size: 2, type: 'vec2' }, { name: 'gRight', size: 2, type: 'vec2' },
+          { name: 'lCount', size: 1, type: 'float' }],
+        fragment: `#ifdef TFOG
+          uniform vec2 tfogOrigin;
+          uniform float tfogT;
+          uniform float tfogOn;
+          uniform vec3 tfogVoid;
+          uniform float gCount;
+          uniform float gSize;
+          uniform vec2 gUp;
+          uniform vec2 gRight;
+          uniform float lCount;
+        #endif`,
+      };
+    }
+    bindForSubMesh(ubo) {
+      ubo.updateFloat2('tfogOrigin', this.chunk.cx * CH, this.chunk.cz * CH);
+      ubo.updateFloat('tfogT', FOG.t);
+      ubo.updateFloat('tfogOn', FOG.on);
+      ubo.updateColor3('tfogVoid', VOID);
+      ubo.setTexture('tfogTex', this.chunk.fogTex);
+      ubo.updateFloat('gCount', GLYPH.n);
+      ubo.updateFloat('gSize', v.glyphSize);
+      ubo.updateFloat2('gUp', GLYPH.up.x, GLYPH.up.y);
+      ubo.updateFloat2('gRight', GLYPH.right.x, GLYPH.right.y);
+      ubo.setTexture('gData', GLYPH.tex);
+      ubo.updateFloat('lCount', LIGHT.n);
+      ubo.setTexture('lData', LIGHT.tex);
+      KINDS.forEach((k, i) => ubo.setTexture('gKind' + i, iconFor(k)));
+    }
+    getCustomCode(shaderType) {
+      if (shaderType !== 'fragment') return null;
+      return {
+        CUSTOM_FRAGMENT_DEFINITIONS: `#ifdef TFOG
+          uniform sampler2D tfogTex;
+          uniform sampler2D gData;
+          uniform sampler2D lData;
+          uniform sampler2D gKind0;
+          uniform sampler2D gKind1;
+          uniform sampler2D gKind2;
+          uniform sampler2D gKind3;
+          vec4 gKindSample(float slot, vec2 uv) {
+            if (slot < 0.5) return texture2D(gKind0, uv);
+            if (slot < 1.5) return texture2D(gKind1, uv);
+            if (slot < 2.5) return texture2D(gKind2, uv);
+            return texture2D(gKind3, uv);
+          }
+        #endif`,
+        // Texel (tx, tz) holds cell (origin + t - 1). The Observer view has no fog (tfogOn = 0).
+        CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR: `#ifdef TFOG
+          vec2 tfogP = vPositionW.xz - normalW.xz * 0.01;
+          vec2 tfogK = texture2D(tfogTex, (tfogP - tfogOrigin + 1.0) / 66.0).rg;
+          color.rgb = mix(color.rgb, tfogVoid, tfogOn * mix(tfogK.r, tfogK.g, tfogT));
+          // P1 glyphs: kind icons projected straight down on up-facing terrain, after fog so never dimmed.
+          // Stretched along screen-up by 1.732 so the icon keeps its proportions on screen (35.26 deg camera)
+          if (normalW.y > 0.5) {
+            for (int gi = 0; gi < 32; gi++) {
+              if (float(gi) >= gCount) break;
+              vec4 gd = texture2D(gData, vec2((float(gi) + 0.5) / 32.0, 0.25));
+              vec4 gc = texture2D(gData, vec2((float(gi) + 0.5) / 32.0, 0.75));
+              vec2 gdx = vPositionW.xz - gd.xy;
+              vec2 guv = vec2(dot(gdx, gRight), dot(gdx, gUp) / 1.732) / gSize + 0.5;
+              if (guv.x < 0.0 || guv.y < 0.0 || guv.x > 1.0 || guv.y > 1.0) continue;
+              vec4 gt = gKindSample(gd.z, guv);
+              color.rgb = mix(color.rgb, gc.rgb * (0.55 + 0.6 * gt.r), gt.a * gd.w);
+            }
+          }
+          // Light from beams: a soft pool around each beam foot, lit by facing, none on void and less in fog
+          float lFog = 1.0 - tfogOn * mix(tfogK.r, tfogK.g, tfogT);
+          for (int li = 0; li < 32; li++) {
+            if (float(li) >= lCount) break;
+            vec4 ld = texture2D(lData, vec2((float(li) + 0.5) / 32.0, 0.25));
+            vec4 lc = texture2D(lData, vec2((float(li) + 0.5) / 32.0, 0.75));
+            vec3 lv = vec3(ld.x, ld.z + 0.6, ld.y) - vPositionW;
+            float lDist = length(lv);
+            float lf = max(1.0 - lDist / lc.a, 0.0);
+            color.rgb += lc.rgb * ld.w * lf * lf * max(dot(normalW, lv / max(lDist, 0.001)), 0.0) * lFog;
+          }
+        #endif`,
+      };
+    }
+  }
+  function terrainMat(name, chunk, base, tone) {
+    const m = new BABYLON.StandardMaterial(name, scene);
+    m.diffuseColor = base.scale(tone);
+    m.specularColor = BABYLON.Color3.Black();
+    m.plugin = new TerrainFogPlugin(m, chunk);
+    return m;
+  }
+
+  // ---- Chunk geometry: floor quads on explored floor, block tops + faces where the neighbour has no block drawn
+  const MAXQ = CH * CH * 5;
+  const P = new Float32Array(MAXQ * 12), NR = new Float32Array(MAXQ * 12), IX = new Uint32Array(MAXQ * 6);
+  let q = 0;
+  function quad(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, nx, ny, nz) {
+    const o = q * 12;
+    P[o] = ax; P[o + 1] = ay; P[o + 2] = az; P[o + 3] = bx; P[o + 4] = by; P[o + 5] = bz;
+    P[o + 6] = cx; P[o + 7] = cy; P[o + 8] = cz; P[o + 9] = dx; P[o + 10] = dy; P[o + 11] = dz;
+    for (let k = 0; k < 4; k++) { NR[o + k * 3] = nx; NR[o + k * 3 + 1] = ny; NR[o + k * 3 + 2] = nz; }
+    const ux = bx - ax, uy = by - ay, uz = bz - az, wx = cx - ax, wy = cy - ay, wz = cz - az;
+    const s = (uy * wz - uz * wy) * nx + (uz * wx - ux * wz) * ny + (ux * wy - uy * wx) * nz;
+    const i = q * 6, b = q * 4;
+    if (s < 0) { IX[i] = b; IX[i + 1] = b + 1; IX[i + 2] = b + 2; IX[i + 3] = b; IX[i + 4] = b + 2; IX[i + 5] = b + 3; }
+    else       { IX[i] = b; IX[i + 1] = b + 2; IX[i + 2] = b + 1; IX[i + 3] = b; IX[i + 4] = b + 3; IX[i + 5] = b + 2; }
+    q++;
+  }
+  const isBlock = (x, z) => x >= 0 && z >= 0 && x < W && z < D && cellMem(z * W + x) === 2;
+  function setGeometry(c, kind) {
+    let mesh = c[kind];
+    if (q === 0) { if (mesh) mesh.setEnabled(false); return; }
+    if (!mesh) {
+      mesh = c[kind] = new BABYLON.Mesh(`${kind}_${c.cx}_${c.cz}`, scene);
+      mesh.material = kind === 'floor' ? c.floorMat : c.blockMat;
+      mesh.receiveShadows = true;
+      mesh.isPickable = false;
+    }
+    const vd = new BABYLON.VertexData();
+    vd.positions = P.slice(0, q * 12);
+    vd.normals = NR.slice(0, q * 12);
+    vd.indices = IX.slice(0, q * 6);
+    vd.applyToMesh(mesh, false);
+    mesh.setEnabled(true);
+  }
+  function getChunk(id) {
+    let c = chunks[id];
+    if (c) return c;
+    c = chunks[id] = { cx: id % NCX, cz: (id / NCX) | 0, floor: null, block: null, fogVer: -1, fogData: new Uint8Array(66 * 66 * 2) };
+    c.fogTex = new BABYLON.RawTexture(c.fogData, 66, 66, BABYLON.Constants.TEXTUREFORMAT_RG, scene, false, false,
+      BABYLON.Texture.BILINEAR_SAMPLINGMODE, BABYLON.Constants.TEXTURETYPE_UNSIGNED_BYTE);
+    c.fogTex.wrapU = c.fogTex.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    c.floorMat = terrainMat('floorMat', c, FLOOR_COLOR, 0.8);
+    c.floorMat.zOffset = 1;
+    c.floorMat.zOffsetUnits = 4;
+    c.blockMat = terrainMat('blockMat', c, BLOCK_COLOR, 1.2);
+    return c;
+  }
+  function buildChunk(c) {
+    const x0 = c.cx * CH, z0 = c.cz * CH, x1 = Math.min(x0 + CH, W), z1 = Math.min(z0 + CH, D), h = v.blockH;
+    q = 0;
+    for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++)
+      if (cellMem(z * W + x) === 1) quad(x, 0, z, x + 1, 0, z, x + 1, 0, z + 1, x, 0, z + 1, 0, 1, 0);
+    setGeometry(c, 'floor');
+    q = 0;
+    for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
+      if (cellMem(z * W + x) !== 2) continue;
+      quad(x, h, z, x + 1, h, z, x + 1, h, z + 1, x, h, z + 1, 0, 1, 0);
+      if (!isBlock(x - 1, z)) quad(x, 0, z, x, 0, z + 1, x, h, z + 1, x, h, z, -1, 0, 0);
+      if (!isBlock(x + 1, z)) quad(x + 1, 0, z, x + 1, 0, z + 1, x + 1, h, z + 1, x + 1, h, z, 1, 0, 0);
+      if (!isBlock(x, z - 1)) quad(x, 0, z, x + 1, 0, z, x + 1, h, z, x, h, z, 0, 0, -1);
+      if (!isBlock(x, z + 1)) quad(x, 0, z + 1, x + 1, 0, z + 1, x + 1, h, z + 1, x, h, z + 1, 0, 0, 1);
+    }
+    setGeometry(c, 'block');
+  }
+  function rebuildDirty() {
+    dirty.forEach(id => buildChunk(getChunk(id)));
+    dirty.clear();
+  }
+  let fogVer = 0;
+  function uploadFog(c) {
+    const d = c.fogData, x0 = c.cx * CH - 1, z0 = c.cz * CH - 1;
+    for (let tz = 0; tz < 66; tz++) {
+      const z = z0 + tz;
+      for (let tx = 0; tx < 66; tx++) {
+        const x = x0 + tx, o = (tz * 66 + tx) * 2;
+        if (x < 0 || z < 0 || x >= W || z >= D) { d[o] = 255; d[o + 1] = 255; }
+        else { const i = z * W + x; d[o] = kPrev[i]; d[o + 1] = kNew[i]; }
+      }
+    }
+    c.fogTex.update(d);
+    c.fogVer = fogVer;
+  }
+
+  // ---- Units: ticket 27's chosen flat look (see-through empty part), clipped below Y = 0
+  BABYLON.Effect.ShadersStore['unitVertexShader'] = `
+    precision highp float;
+    attribute vec3 position;
+    attribute vec3 normal;
+    uniform mat4 world;
+    uniform mat4 worldViewProjection;
+    varying vec3 vLocal;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    void main() {
+      vLocal = position;
+      vWorld = (world * vec4(position, 1.0)).xyz;
+      vNormalW = normalize(mat3(world) * normal);
+      gl_Position = worldViewProjection * vec4(position, 1.0);
+    }`;
+  // pass 0 = opaque filled part, pass 1 = blended see-through empty part
+  // NOTE: no semicolons in shader comments. Babylon's preprocessor splits on them.
+  BABYLON.Effect.ShadersStore['flatFragmentShader'] = `
+    #extension GL_OES_standard_derivatives : enable
+    precision highp float;
+    uniform float fillLevel, meshHeight, bodyBright, ambient, emptyBright, emptyOpacity, pass;
+    uniform float leftTone, rightTone, sideBlend;
+    uniform vec3 factionColor, emptyColor, lightDirW, viewDirW, screenRightW;
+    varying vec3 vLocal;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    vec3 shade(vec3 N, vec3 base) {
+      float sx = dot(N, screenRightW);
+      float t = smoothstep(-sideBlend, sideBlend, sx);
+      float horiz = sqrt(max(1.0 - N.y * N.y, 0.0));
+      float d = max(dot(N, lightDirW), 0.0);
+      return base * mix(1.0, mix(leftTone, rightTone, t), horiz) * mix(ambient, 1.0, d);
+    }
+    void main() {
+      if (vWorld.y < -0.001) discard;
+      vec3 N = normalize(vNormalW);
+      float h = vLocal.y / meshHeight;
+      float w = fwidth(h);
+      bool isBack = dot(N, viewDirW) < 0.0;
+      bool filled = fillLevel > 0.0 && h <= fillLevel;
+      float alpha = 1.0;
+      float edgeT = 0.0;
+      float capT = 1.0;
+      if (pass > 0.5) {
+        if (filled) discard;
+        if (isBack && fillLevel > 0.0) capT = smoothstep(fillLevel, fillLevel + w * 1.5, h);
+        if (isBack) N = -N;
+        alpha = emptyOpacity;
+      } else {
+        if (!filled) {
+          if (isBack || fillLevel <= 0.0 || h > fillLevel + w * 1.5) discard;
+          edgeT = smoothstep(fillLevel, fillLevel + w * 1.5, h);
+        }
+        if (isBack) N = vec3(0.0, 1.0, 0.0);
+      }
+      vec3 base = pass > 0.5 ? emptyColor * emptyBright : factionColor * bodyBright;
+      vec3 c = shade(N, base);
+      if (edgeT > 0.0) c = mix(c, shade(vec3(0.0, 1.0, 0.0), base), edgeT);
+      if (capT < 1.0) {
+        vec3 capC = shade(vec3(0.0, 1.0, 0.0), factionColor * bodyBright);
+        alpha = mix(1.0, emptyOpacity, capT);
+        c = mix(capC, c * emptyOpacity, capT) / alpha;
+      }
+      gl_FragColor = vec4(c, alpha);
+    }`;
+  const FLAT_U = ['fillLevel', 'meshHeight', 'bodyBright', 'ambient', 'emptyBright', 'emptyOpacity', 'pass',
+    'leftTone', 'rightTone', 'sideBlend', 'factionColor', 'emptyColor', 'lightDirW', 'viewDirW', 'screenRightW'];
+  // Faction 0 = Neutral (very light grey, ticket 24), 1 = violet (the viewing faction), 2 = amber
+  const FAC_HEX = { 0: '#d9d9dc', 1: '#9a86ec', 2: '#e8a33d' };
+  const FAC = {}; Object.keys(FAC_HEX).forEach(k => { FAC[k] = BABYLON.Color3.FromHexString(FAC_HEX[k]); });
+  const EMPTY = BABYLON.Color3.FromHexString('#e6e3dc');
+  const mkFlat = (name, pass, meshH, color, fill) => {
+    const m = new BABYLON.ShaderMaterial(name, scene, { vertex: 'unit', fragment: 'flat' },
+      { attributes: ['position', 'normal'], uniforms: ['world', 'worldViewProjection'].concat(FLAT_U), needAlphaBlending: pass === 1 });
+    m.setFloat('pass', pass);
+    m.backFaceCulling = false;
+    const look = { fillLevel: fill, meshHeight: meshH, bodyBright: 1, ambient: 0.62, emptyBright: 0.9, emptyOpacity: 0.25, leftTone: 0.85, rightTone: 0.6, sideBlend: 0.5 };
+    Object.entries(look).forEach(([k, x]) => m.setFloat(k, x));
+    m.setColor3('factionColor', color);
+    m.setColor3('emptyColor', EMPTY);
+    if (pass === 1) { m.separateCullingPass = true; m.disableDepthWrite = true; }
+    return m;
+  };
+  const UNIT_R = 0.4, SIGHT = 8;
+  function shapeSrc(kind) {
+    let m;
+    if (kind === 'cube') m = BABYLON.MeshBuilder.CreateBox('cube', { size: UNIT_R * Math.SQRT2 }, scene);
+    else if (kind === 'pyramid') {
+      m = BABYLON.MeshBuilder.CreateCylinder('pyramid', { height: 0.8, diameterTop: 0, diameterBottom: 2 * UNIT_R, tessellation: 4, cap: BABYLON.Mesh.CAP_START }, scene);
+      m.convertToFlatShadedMesh();
+    } else m = BABYLON.MeshBuilder.CreateSphere('ball', { diameter: 2 * UNIT_R, segments: 12 }, scene);
+    const bb = m.getBoundingInfo().boundingBox;
+    const h = bb.maximum.y - bb.minimum.y;
+    m.bakeTransformIntoVertices(BABYLON.Matrix.Translation(0, -bb.minimum.y, 0));
+    m.setEnabled(false);
+    return { mesh: m, h };
+  }
+  const SHAPES = ['cube', 'pyramid', 'ball'].map(shapeSrc);
+
+  // ---- Kind symbols: solid low-poly meshes, normalised so the larger of width and height is 1,
+  // base at Y = 0, centred on the vertical spin axis. Thin parts kept chunky. Each kind offers a few (SYMBOL_OPTS).
+  const KINDS = ['attack', 'guard', 'persuade', 'explore'];
+  const box = (w, h, d, x, y, z, rz, rx) => {
+    const m = BABYLON.MeshBuilder.CreateBox('p', { width: w, height: h, depth: d }, scene);
+    if (rz) m.rotation.z = rz;
+    if (rx) m.rotation.x = rx;
+    m.position.set(x, y, z);
+    return m;
+  };
+  const cyl = (h, dt, db, tess, y) => {
+    const m = BABYLON.MeshBuilder.CreateCylinder('p', { height: h, diameterTop: dt, diameterBottom: db, tessellation: tess }, scene);
+    m.position.y = y;
+    return m;
+  };
+  const ball = (d, x, y, z) => {
+    const m = BABYLON.MeshBuilder.CreateSphere('p', { diameter: d, segments: 4 }, scene);
+    m.position.set(x, y, z);
+    return m;
+  };
+  const torus = (d, th, tess, y) => {
+    const m = BABYLON.MeshBuilder.CreateTorus('p', { diameter: d, thickness: th, tessellation: tess }, scene);
+    m.rotation.x = Math.PI / 2; m.position.y = y;
+    return m;
+  };
+  const capsule = (len, r, horizontal, y) => {
+    const m = BABYLON.MeshBuilder.CreateCapsule('p', { height: len, radius: r, tessellation: 10, capSubdivisions: 3,
+      orientation: horizontal ? BABYLON.Vector3.Right() : BABYLON.Vector3.Up() }, scene);
+    m.position.y = y;
+    return m;
+  };
+  // A solid slab from an outline that is star-shaped around c ([x, y] points). Front and back are built in rings
+  // from c outward, so they can bend: zF / zB give each surface's z at (x, y, ring fraction t). Faceted on purpose.
+  function slab(pts, c, zF, zB, rings) {
+    const pos = [], nrm = [], idx = [];
+    const tri = (a, b, d, hint) => {
+      const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+      let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+      const sgn = n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2];
+      const f = (sgn < 0 ? -1 : 1) / (Math.hypot(n[0], n[1], n[2]) || 1);
+      n = n.map(x => x * f);
+      // Babylon front faces: the winding's cross product points against the normal
+      (sgn < 0 ? [a, b, d] : [a, d, b]).forEach(q => { pos.push(q[0], q[1], q[2]); nrm.push(n[0], n[1], n[2]); });
+      idx.push(pos.length / 3 - 3, pos.length / 3 - 2, pos.length / 3 - 1);
+    };
+    const at = (k, i, z) => {
+      const p = pts[i % pts.length], t = k / rings, x = c[0] + (p[0] - c[0]) * t, y = c[1] + (p[1] - c[1]) * t;
+      return [x, y, z(x, y, t)];
+    };
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      for (const [z, h] of [[zF, [0, 0, 1]], [zB, [0, 0, -1]]]) {
+        tri(at(0, i, z), at(1, i, z), at(1, i + 1, z), h);
+        for (let k = 1; k < rings; k++) {
+          tri(at(k, i, z), at(k + 1, i, z), at(k + 1, i + 1, z), h);
+          tri(at(k, i, z), at(k + 1, i + 1, z), at(k, i + 1, z), h);
+        }
+      }
+      const a = pts[i], b = pts[(i + 1) % n], out = [(a[0] + b[0]) / 2 - c[0], (a[1] + b[1]) / 2 - c[1], 0];
+      tri(at(rings, i, zF), at(rings, i + 1, zF), at(rings, i + 1, zB), out);
+      tri(at(rings, i, zF), at(rings, i + 1, zB), at(rings, i, zB), out);
+    }
+    const m = new BABYLON.Mesh('slab', scene), vd = new BABYLON.VertexData();
+    vd.positions = pos; vd.normals = nrm; vd.indices = idx; vd.uvs = new Array(pos.length / 3 * 2).fill(0);
+    vd.applyToMesh(m);
+    return m;
+  }
+  // Heater shield outline: flat top, straight upper sides, lower sides curving out to a point
+  function heaterOutline() {
+    const pts = [], X = 0.42, YS = 0.55, yb = x => YS * (1 - Math.sqrt(1 - Math.abs(x) / X));
+    for (let k = 0; k <= 6; k++) { const x = X * k / 6; pts.push([x, yb(x)]); }
+    pts.push([X, 0.78]);
+    for (let k = 0; k <= 8; k++) pts.push([X - 2 * X * k / 8, 1]);
+    pts.push([-X, 0.78]);
+    for (let k = 6; k > 0; k--) { const x = -X * k / 6; pts.push([x, yb(x)]); }
+    return pts;
+  }
+  // ---- Flat symbols for the coin: extruded outlines drawn in the XY plane facing +z (any scale, normalised later).
+  // Inner detail is cut out (the coin shows through), and facets or round tubes give a second tone where it helps.
+  const V3 = (x, y, z = 0) => new BABYLON.Vector3(x, y, z);
+  function poly(outline, d, holes = [], z0 = 0) {     // outline [[x, y], ...], depth d, centred on z0
+    const toV = pts => pts.map(([x, y]) => V3(x, 0, -y));
+    const m = BABYLON.MeshBuilder.ExtrudePolygon('p', { shape: toV(outline), holes: holes.map(toV), depth: d }, scene, earcut);
+    m.bakeTransformIntoVertices(BABYLON.Matrix.RotationX(Math.PI / 2).multiply(BABYLON.Matrix.Translation(0, 0, z0 + d / 2)));
+    return m;
+  }
+  const facet = (pts, c, h, d) => slab(pts, c, (x, y, t) => d / 2 + h * (1 - t), (x, y, t) => -d / 2 - h * (1 - t), 1);
+  const tube = (pts, rf) => BABYLON.MeshBuilder.CreateTube('p', { path: pts.map(([x, y, z]) => V3(x, y, z || 0)),
+    radiusFunction: i => rf(i / (pts.length - 1)), tessellation: 10, cap: BABYLON.Mesh.CAP_ALL }, scene);
+  const lathe = prof => BABYLON.MeshBuilder.CreateLathe('p', { shape: prof.map(([r, y]) => V3(r, y)), tessellation: 18 }, scene);
+  const arcPts = (cx, cy, r, a0, a1, n) => Array.from({ length: n + 1 }, (_, k) => {
+    const a = a0 + (a1 - a0) * k / n; return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  });
+  const circ = (cx, cy, r, n = 12) => arcPts(cx, cy, r, 0, 2 * Math.PI, n).slice(0, n);
+  const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const rrect = (x0, y0, x1, y1, r) => [...arcPts(x1 - r, y0 + r, r, -Math.PI / 2, 0, 3), ...arcPts(x1 - r, y1 - r, r, 0, Math.PI / 2, 3),
+    ...arcPts(x0 + r, y1 - r, r, Math.PI / 2, Math.PI, 3), ...arcPts(x0 + r, y0 + r, r, Math.PI, 1.5 * Math.PI, 3)];
+  const scaleAt = (pts, cx, cy, s) => pts.map(([x, y]) => [cx + (x - cx) * s, cy + (y - cy) * s]);
+  const mirrorX = pts => pts.map(([x, y]) => [-x, y]).reverse();
+  const head = ([x, y], [dx, dy], L, W, d) => {   // arrowhead: base centred on (x, y), pointing along (dx, dy)
+    const n = Math.hypot(dx, dy), ux = dx / n, uy = dy / n;
+    return poly([[x + ux * L, y + uy * L], [x - uy * W, y + ux * W], [x + uy * W, y - ux * W]], d);
+  };
+  const discF = (dia, d, x, y, z) => { const m = cyl(d, dia, dia, 20, 0); m.rotation.x = Math.PI / 2; m.position.set(x, y, z); return m; };
+  const ringF = (dia, th, x, y, z) => { const m = torus(dia, th, 20, y); m.position.x = x; m.position.z = z; return m; };
+  const tilt = (m, rz) => { m.rotation.z = rz; return m; };
+  const heaterIn = s => scaleAt(heaterOutline(), 0, 0.55, s);
+  // arc tube with an arrowhead at its end (angles in radians, clockwise when a1 < a0)
+  const arrowArc = (cx, cy, r, a0, a1, rad) => {
+    const pts = arcPts(cx, cy, r, a0, a1, 24), e = pts[pts.length - 1], sg = Math.sign(a1 - a0);
+    return [tube(pts.slice(0, -2), () => rad), head(pts[pts.length - 3], [-Math.sin(a1) * sg, Math.cos(a1) * sg], 0.24, 0.15, 0.12)];
+  };
+  const bagBody = () => {
+    const body = [...arcPts(0, 0.36, 0.36, Math.PI / 3, -4 * Math.PI / 3, 20), [-0.11, 0.64], [0.11, 0.64]];
+    const tuft = [[-0.12, 0.7], [-0.26, 0.9], [-0.1, 0.84], [0, 0.96], [0.1, 0.84], [0.26, 0.9], [0.12, 0.7]];
+    return [slab(body, [0, 0.38], (x, y, t) => 0.05 + 0.1 * (1 - t * t), (x, y, t) => -0.05 - 0.1 * (1 - t * t), 3),
+      poly(tuft, 0.1), tube([[-0.17, 0.67, 0.06], [0.17, 0.67, 0.06]], () => 0.045)];
+  };
+  function eye(wf) {                  // wf: width factor of the almond, the iris stays round
+    const up = Array.from({ length: 13 }, (_, k) => { const t = k / 12; return [(-0.5 + t) * wf, 0.5 + 0.3 * Math.sin(Math.PI * t)]; });
+    const low = up.slice(1, -1).reverse().map(([x, y]) => [x, 1 - y]);
+    return [poly([...up, ...low], 0.1, [circ(0, 0.5, 0.22, 16)]), poly(circ(0, 0.5, 0.17, 16), 0.12, [circ(0, 0.5, 0.07, 10)])];
+  }
+  // sword outline: blade width bw, guard width gw, tip at y = top, grip down to y 0.1 (pommel added separately)
+  const swordShape = (bw, gw, top) => {
+    const half = [[0, top], [bw / 2, top - 0.16], [bw / 2, 0.36], [gw / 2, 0.36], [gw / 2, 0.27], [0.07, 0.27], [0.07, 0.12]];
+    return [...half, ...mirrorX(half.slice(1))];
+  };
+  // flat band along an arc with an arrowhead at its end (angles in radians, clockwise when a1 < a0)
+  const arrowArcFlat = (cx, cy, r, a0, a1, w) => {
+    const ae = a0 + (a1 - a0) * 22 / 24, out = arcPts(cx, cy, r + w, a0, ae, 22), inn = arcPts(cx, cy, r - w, a0, ae, 22).reverse();
+    const sg = Math.sign(a1 - a0), e = [cx + r * Math.cos(ae), cy + r * Math.sin(ae)];
+    const band = sg < 0 ? [...out, ...inn] : [...out, ...inn].reverse();
+    return [poly(band, 0.12), head(e, [-Math.sin(ae) * sg, Math.cos(ae) * sg], 0.24, 0.16, 0.12)];
+  };
+  // Symbols drawn taller than the shared size (normalised to max(w, h) = this instead of 1)
+  const SYMBOL_SCALE = { swordFlatHandle: 1.1, swordDagger: 1.1 };
+  const FLAT_SYMBOLS = {
+    // Attack
+    // Sword, point down: the original blade and tip, flat guard, grip and pommel, 10 % wider
+    swordFlatHandle: () => {
+      const X = 1.1, sx = pts => pts.map(([x, y]) => [x * X, y]);
+      const tip = cyl(0.22, 0.17 * X, 0, 4, 0.11); tip.scaling.z = 0.45 / X;
+      return [tip, box(0.17 * X, 0.5, 0.075, 0, 0.47, 0), poly(sx(rrect(-0.24, 0.71, 0.24, 0.82, 0.05)), 0.11),
+        poly(sx(rect(-0.05, 0.8, 0.05, 0.96)), 0.1), poly(sx(circ(0, 1.02, 0.075, 14)), 0.11)];
+    },
+    // Sword after the reference image: point down, long tapering blade, flared guard, segmented grip, round pommel
+    swordDagger: () => {
+      const guard = [[0, 0.773], [0.06, 0.766], [0.12, 0.752], [0.185, 0.738], [0.168, 0.705], [0.178, 0.667], [0.12, 0.69], [0.06, 0.708], [0, 0.712]];
+      const blade = [[0, 0], [0.018, 0.2], [0.027, 0.45], [0.034, 0.714]];
+      return [poly([...blade, ...mirrorX(blade.slice(1))].reverse(), 0.1), poly([...guard, ...mirrorX(guard.slice(1, -1))], 0.1),
+        ...[[0.773, 0.82], [0.835, 0.865], [0.88, 0.918]].map(([y0, y1]) => poly(rrect(-0.03, y0, 0.03, y1, 0.012), 0.1)),
+        poly(circ(0, 0.959, 0.041, 14), 0.1)];
+    },
+    // Swords: flat, broad enough to fill the coin about like the heater shield
+    swordBroad: () => [poly(swordShape(0.38, 0.84, 1), 0.12, [rect(-0.04, 0.44, 0.04, 0.8)]), poly(circ(0, 0.08, 0.12, 12), 0.12, [circ(0, 0.08, 0.045, 8)])],
+    swordRidge: () => [slab([[0, 1], [0.19, 0.8], [0.19, 0.34], [-0.19, 0.34], [-0.19, 0.8]], [0, 0.6],
+      x => 0.04 + 0.12 * (1 - Math.abs(x) / 0.19), () => -0.04, 3),
+      poly([...rect(-0.42, 0.25, 0.42, 0.35)], 0.12), poly(rect(-0.07, 0.12, 0.07, 0.25), 0.12), poly(circ(0, 0.08, 0.12, 12), 0.12)],
+    swordLeaf: () => [poly([[0, 1], [0.18, 0.82], [0.24, 0.6], [0.14, 0.4], [-0.14, 0.4], [-0.24, 0.6], [-0.18, 0.82]], 0.12, [rect(-0.035, 0.46, 0.035, 0.8)]),
+      poly(arcPts(0, 0.36, 1, 0, 2 * Math.PI, 20).slice(0, 20).map(([x, y]) => [x * 0.4, 0.36 + (y - 0.36) * 0.08]), 0.12),
+      poly(rect(-0.07, 0.12, 0.07, 0.32), 0.12), poly(circ(0, 0.08, 0.12, 12), 0.12)],
+    swordCurved: () => [poly([[-0.16, 0.36], [-0.16, 0.84], [0, 1], [0.28, 0.9], [0.3, 0.64], [0.16, 0.36]], 0.12),
+      poly(rect(-0.42, 0.27, 0.42, 0.37), 0.12), poly(rect(-0.07, 0.12, 0.07, 0.27), 0.12), poly(circ(0, 0.08, 0.12, 12), 0.12)],
+    swordsCrossed: () => [-1, 1].map((sg, i) => {
+      const a = sg * 0.6, rot = ([x, y]) => [x * Math.cos(a) - (y - 0.5) * Math.sin(a), 0.5 + x * Math.sin(a) + (y - 0.5) * Math.cos(a)];
+      return [poly(swordShape(0.26, 0.6, 1).map(rot), 0.1, [], i * 0.02), poly(circ(...rot([0, 0.08]), 0.11, 12), 0.1, [], i * 0.02)];
+    }).flat(),
+    claws: () => [0, 1, 2].map(i => tube(Array.from({ length: 9 }, (_, k) => {
+      const t = k / 8; return [-0.3 + 0.3 * i + 0.35 - 0.55 * t + 0.08 * Math.sin(Math.PI * t), 1 - t];
+    }), t => 0.015 + 0.07 * Math.sin(Math.PI * t))),
+    fist: () => [
+      ...[-0.3, -0.1, 0.1, 0.3].map((x, i) => poly(rrect(x - 0.09, 0.47, x + 0.09, [0.86, 0.92, 0.9, 0.82][i], 0.08), 0.16)),
+      poly(rrect(-0.4, 0.04, 0.4, 0.44, 0.06), 0.16), poly(rect(-0.3, -0.25, 0.3, 0.01), 0.14),
+      tube([[-0.44, 0.33, 0.09], [-0.15, 0.4, 0.1], [0.12, 0.44, 0.09]], () => 0.075)],
+    bolt: () => [poly([[0.1, 1], [0.42, 1], [0.12, 0.6], [0.38, 0.6], [-0.2, 0], [0.02, 0.48], [-0.22, 0.48]], 0.12)],
+    burst: () => {
+      const R = [0.5, 0.4, 0.5, 0.36, 0.48, 0.42, 0.5, 0.38, 0.46, 0.4], pts = [];
+      R.forEach((r, k) => { const a = k / R.length * 2 * Math.PI; pts.push([r * Math.cos(a), r * Math.sin(a)]);
+        const b = a + Math.PI / R.length; pts.push([0.2 * Math.cos(b), 0.2 * Math.sin(b)]); });
+      return [facet(pts, [0, 0], 0.12, 0.06)];
+    },
+    // Guard: three heaters made for a flat look, helmet, stop palm
+    heaterRim: () => [poly(heaterOutline(), 0.1, [heaterIn(0.84)]), poly(heaterIn(0.74), 0.1)],
+    heaterCross: () => [poly(heaterOutline(), 0.1, [[[-0.05, 0.2], [0.05, 0.2], [0.05, 0.58], [0.27, 0.58], [0.27, 0.68], [0.05, 0.68],
+      [0.05, 0.88], [-0.05, 0.88], [-0.05, 0.68], [-0.27, 0.68], [-0.27, 0.58], [-0.05, 0.58]]])],
+    heaterRidge: () => [slab(heaterOutline(), [0, 0.55], x => 0.04 + 0.14 * (1 - Math.abs(x) / 0.42), () => -0.04, 3)],
+    helmet: () => [poly([...arcPts(0, 0.55, 0.42, 0, Math.PI, 16), [-0.42, 0.05], [-0.3, 0], [0.3, 0], [0.42, 0.05]], 0.12,
+      [rect(-0.34, 0.42, -0.06, 0.5), rect(0.06, 0.42, 0.34, 0.5),
+        ...[-0.24, -0.14, 0.14, 0.24].map(x => rect(x - 0.02, 0.12, x + 0.02, 0.3))]),
+      tube([[0, 0.97, 0.06], [0, 0.56, 0.06]], () => 0.04)],
+    stopPalm: () => [
+      ...[-0.27, -0.09, 0.09, 0.27].map((x, i) => poly(rrect(x - 0.08, 0.5, x + 0.08, [0.96, 1.06, 1.02, 0.9][i], 0.075), 0.14)),
+      poly(rrect(-0.36, 0, 0.36, 0.48, 0.1), 0.14), tube([[-0.32, 0.12, 0.04], [-0.48, 0.32, 0.04], [-0.56, 0.52, 0.04]], () => 0.075)],
+    // Patrol
+    loop: () => arrowArc(0, 0.5, 0.4, 110 * Math.PI / 180, -180 * Math.PI / 180, 0.06),
+    chase: () => [...arrowArc(0, 0.5, 0.42, 165 * Math.PI / 180, 20 * Math.PI / 180, 0.055),
+      ...arrowArc(0, 0.5, 0.42, -15 * Math.PI / 180, -160 * Math.PI / 180, 0.055)],
+    chaseFlat: () => [...arrowArcFlat(0, 0.5, 0.42, 165 * Math.PI / 180, 20 * Math.PI / 180, 0.06),
+      ...arrowArcFlat(0, 0.5, 0.42, -15 * Math.PI / 180, -160 * Math.PI / 180, 0.06)],
+    horn: () => [tube(arcPts(0, 0.3, 0.45, 170 * Math.PI / 180, 5 * Math.PI / 180, 28),
+      t => t < 0.8 ? 0.04 + 0.1 * t / 0.8 : 0.14 + 0.2 * ((t - 0.8) / 0.2) ** 2), ball(0.11, -0.44, 0.38, 0)],
+    houndA: () => [poly([[-0.05, 0], [0.12, 0], [0.12, 0.3], [0.2, 0.4], [0.42, 0.44], [0.56, 0.5], [0.58, 0.58], [0.45, 0.66],
+      [0.22, 0.74], [0.12, 0.82], [0.04, 1.02], [-0.06, 0.84], [-0.16, 0.82], [-0.26, 0.72], [-0.3, 0.5], [-0.25, 0.2]], 0.12,
+      [[[0.13, 0.66], [0.25, 0.69], [0.17, 0.62]], [[0.56, 0.53], [0.32, 0.5], [0.32, 0.475], [0.55, 0.505]]])],
+    houndB: () => [poly([[-0.2, 0], [0.1, 0], [0.1, 0.3], [0.3, 0.36], [0.5, 0.4], [0.58, 0.5], [0.55, 0.62], [0.35, 0.7], [0.15, 0.8],
+      [-0.05, 0.86], [-0.25, 0.8], [-0.32, 0.6], [-0.3, 0.3]], 0.12, [circ(0.22, 0.62, 0.035, 8)]),
+      facet([[-0.05, 0.82], [0.06, 0.7], [0.04, 0.4], [-0.06, 0.26], [-0.16, 0.36], [-0.19, 0.62]], [-0.06, 0.55], 0.08, 0.14),
+      ball(0.12, 0.57, 0.53, 0.04)],
+    houndC: () => [poly([[0, 0], [0.14, 0.06], [0.32, 0.32], [0.42, 0.5], [0.44, 0.72], [0.36, 1], [0.14, 0.78], [0, 0.8],
+      [-0.14, 0.78], [-0.36, 1], [-0.44, 0.72], [-0.42, 0.5], [-0.32, 0.32], [-0.14, 0.06]], 0.12,
+      [[[0.08, 0.5], [0.28, 0.58], [0.22, 0.48]], [[-0.08, 0.5], [-0.22, 0.48], [-0.28, 0.58]],
+        [[0.12, 0.8], [0.32, 0.93], [0.3, 0.74]], [[-0.12, 0.8], [-0.3, 0.74], [-0.32, 0.93]]]), ball(0.14, 0, 0.1, 0.06)],
+    spiral: () => [tube(Array.from({ length: 90 }, (_, k) => {
+      const a = k / 89 * 2.5 * 2 * Math.PI, r = 0.04 + 0.42 * k / 89; return [r * Math.cos(a), 0.5 + r * Math.sin(a)];
+    }), t => 0.025 + 0.035 * t)],
+    // Persuade
+    speech: () => [poly(arcPts(0, 0.6, 1, 0, 2 * Math.PI, 32).slice(0, 32).map(([x, y]) => [x * 0.5, 0.6 + (y - 0.6) * 0.36]), 0.12,
+      [-0.22, 0, 0.22].map(x => circ(x, 0.6, 0.06, 10))), poly([[-0.22, 0.34], [-0.34, 0], [0.04, 0.29]], 0.12)],
+    handshake: () => {
+      const bar = (x0, y0, x1, y1, w) => { const dx = x1 - x0, dy = y1 - y0, n = Math.hypot(dx, dy), px = -dy / n * w / 2, py = dx / n * w / 2;
+        return [[x0 + px, y0 + py], [x0 - px, y0 - py], [x1 - px, y1 - py], [x1 + px, y1 + py]]; };
+      const arm = sg => [poly(bar(sg * 0.6, 0, sg * 0.36, 0.26, 0.26), 0.12), poly(bar(sg * 0.33, 0.29, sg * 0.28, 0.35, 0.3), 0.12)];
+      return [...arm(-1), ...arm(1), poly(rrect(-0.3, 0.34, 0.3, 0.72, 0.12), 0.12,
+        [-0.12, 0, 0.12].map(x => [[x - 0.025, 0.4], [x + 0.025, 0.4], [x + 0.05, 0.62], [x, 0.62]])),
+        tube([[-0.26, 0.64, 0.07], [-0.06, 0.76, 0.08], [0.14, 0.72, 0.07]], () => 0.06)];
+    },
+    olive: () => {
+      const stem = t => [-0.3 + 0.55 * t + 0.08 * Math.sin(Math.PI * t), t];
+      const parts = [tube(Array.from({ length: 12 }, (_, k) => stem(k / 11)), () => 0.035)];
+      [0.2, 0.36, 0.52, 0.68, 0.84].forEach((t, i) => {
+        const [x, y] = stem(t), a = Math.atan2(1, 0.55) + (i % 2 ? -0.9 : 0.9), cx = x + 0.2 * Math.cos(a), cy = y + 0.2 * Math.sin(a);
+        const leaf = Array.from({ length: 10 }, (_, k) => { const b = k / 10 * 2 * Math.PI, u = 0.2 * Math.cos(b), v = 0.075 * Math.sin(b);
+          return [cx + u * Math.cos(a) - v * Math.sin(a), cy + u * Math.sin(a) + v * Math.cos(a)]; });
+        parts.push(facet(leaf, [cx, cy], 0.04, 0.03));
+      });
+      return [...parts, ball(0.13, 0.04, 0.36, 0.03), ball(0.13, 0.3, 0.62, 0.03)];
+    },
+    chalice: () => [lathe([[0, 0], [0.32, 0], [0.3, 0.06], [0.1, 0.12], [0.06, 0.3], [0.1, 0.42], [0.06, 0.48], [0.2, 0.55],
+      [0.38, 0.7], [0.44, 0.9], [0, 0.9]])],
+    goblet: () => [lathe([[0, 0], [0.3, 0], [0.28, 0.05], [0.08, 0.1], [0.05, 0.25], [0.11, 0.3], [0.05, 0.35], [0.05, 0.45],
+      [0.15, 0.5], [0.3, 0.62], [0.34, 0.8], [0.3, 1], [0, 1]])],
+    chaliceFlat: () => {
+      const half = [[0.32, 0], [0.32, 0.06], [0.1, 0.12], [0.06, 0.3], [0.12, 0.42], [0.06, 0.48], [0.2, 0.55], [0.38, 0.68], [0.42, 0.8]];
+      return [poly([...half.slice().reverse().map(([x, y]) => [-x, y]), ...half].reverse(), 0.12,
+        [[[0, 0.58], [0.05, 0.66], [0, 0.74], [-0.05, 0.66]], [[-0.2, 0.62], [-0.16, 0.68], [-0.2, 0.74], [-0.24, 0.68]],
+          [[0.2, 0.62], [0.24, 0.68], [0.2, 0.74], [0.16, 0.68]]]), poly(rect(-0.46, 0.83, 0.46, 0.93), 0.12)];
+    },
+    moneybag: () => bagBody(),
+    moneybagCoin: () => [...bagBody(), discF(0.34, 0.08, 0.36, 0.12, 0.16), ringF(0.3, 0.04, 0.36, 0.12, 0.21)],
+    // Explore
+    eye: () => eye(1), eye10: () => eye(1.1), eye20: () => eye(1.2), eye30: () => eye(1.3),
+
+    compassRose: () => {
+      const pts = Array.from({ length: 16 }, (_, k) => { const a = Math.PI / 2 + k * Math.PI / 8, r = [0.5, 0.14, 0.32, 0.14][k % 4];
+        return [r * Math.cos(a), r * Math.sin(a)]; });
+      return [facet(pts, [0, 0], 0.12, 0.04)];
+    },
+    compassNeedle: () => [ringF(0.9, 0.07, 0, 0, 0),
+      ...[0, 1, 2, 3].map(k => tilt(box(0.05, 0.12, 0.06, 0.33 * Math.cos(k * Math.PI / 2), 0.33 * Math.sin(k * Math.PI / 2), 0), k * Math.PI / 2 + Math.PI / 2)),
+      facet([[0, 0.3], [0.07, 0], [0, -0.3], [-0.07, 0]], [0, 0], 0.06, 0.04), ball(0.07, 0, 0, 0.05)],
+    compassStar: () => {
+      const pts = Array.from({ length: 8 }, (_, k) => { const a = Math.PI / 2 + k * Math.PI / 4, r = k % 2 ? 0.12 : 0.5;
+        return [r * Math.cos(a), r * Math.sin(a)]; });
+      return [facet(pts, [0, 0], 0.12, 0.04), ringF(0.62, 0.05, 0, 0, -0.02)];
+    },
+    binoculars: () => {
+      const barrel = x => { const m = capsule(0.5, 0.16, false, 0.42); m.position.x = x; return m; };
+      return [barrel(-0.19), barrel(0.19), box(0.2, 0.1, 0.1, 0, 0.6, 0), ringF(0.26, 0.06, -0.19, 0.2, 0.16), ringF(0.26, 0.06, 0.19, 0.2, 0.16)];
+    },
+    boot: () => [poly([[-0.3, 0], [0.45, 0], [0.5, 0.06], [0.45, 0.16], [0.1, 0.24], [0.05, 0.32], [0.02, 0.77], [-0.32, 0.77],
+      [-0.3, 0.4], [-0.34, 0.12]], 0.12), poly([[-0.32, -0.12], [0.47, -0.12], [0.51, -0.04], [-0.32, -0.04]], 0.12),
+      poly(rect(-0.35, 0.8, 0.05, 0.94), 0.12)],
+  };
+  function symbolSrc(id) {
+    let parts = FLAT_SYMBOLS[id] ? FLAT_SYMBOLS[id]() : undefined;
+    if (parts) {                      // a flat symbol (FLAT_SYMBOLS)
+    } else if (id === 'sword') {             // point down, rounded crossguard and grip
+      const tip = cyl(0.22, 0.17, 0, 4, 0.11); tip.scaling.z = 0.45;
+      parts = [tip, box(0.17, 0.5, 0.075, 0, 0.47, 0), capsule(0.48, 0.055, true, 0.765), capsule(0.24, 0.05, false, 0.9), ball(0.15, 0, 1.02, 0)];
+    } else if (id === 'heater') {     // bent around the vertical axis, boss on the convex front
+      const bend = (x) => 0.12 * (1 - (x / 0.42) ** 2);
+      parts = [slab(heaterOutline(), [0, 0.55], (x) => 0.045 + bend(x), (x) => -0.045 + bend(x), 3), ball(0.18, 0, 0.62, 0.045 + bend(0))];
+    } else if (id === 'round') {      // domed disc with a boss
+      const R = 0.45, pts = [];
+      for (let k = 0; k < 18; k++) { const a = k / 18 * 2 * Math.PI; pts.push([R * Math.cos(a), 0.45 + R * Math.sin(a)]); }
+      const dome = (x, y) => 0.14 * (1 - (x * x + (y - 0.45) ** 2) / (R * R));
+      parts = [slab(pts, [0, 0.45], (x, y) => 0.04 + dome(x, y), (x, y) => -0.04 + dome(x, y), 4), ball(0.17, 0, 0.45, 0.04 + 0.14)];
+    } else if (id === 'lantern') {    // base, hexagonal body, roof, ring
+      parts = [cyl(0.08, 0.44, 0.44, 6, 0.04), cyl(0.5, 0.34, 0.34, 6, 0.33), cyl(0.04, 0.44, 0.44, 6, 0.6),
+        cyl(0.2, 0.08, 0.44, 6, 0.72), torus(0.22, 0.06, 10, 0.9)];
+    } else if (id === 'torch') {      // tapered handle, cup, flame with a side tongue
+      const tongue = cyl(0.2, 0, 0.11, 5, 0.76); tongue.position.x = 0.07; tongue.rotation.z = -0.35;
+      parts = [cyl(0.56, 0.12, 0.07, 8, 0.28), cyl(0.12, 0.25, 0.14, 8, 0.6), cyl(0.36, 0, 0.23, 7, 0.84), tongue];
+    } else if (id === 'boots') {      // a pair, toes forward
+      parts = [];
+      [-0.12, 0.12].forEach(x => parts.push(box(0.15, 0.4, 0.17, x, 0.32, -0.05), box(0.15, 0.14, 0.36, x, 0.07, 0.04), box(0.17, 0.05, 0.19, x, 0.53, -0.05)));
+    } else if (id === 'watchtower') { // four splayed legs, braces, platform, hut, pyramid roof
+      parts = [];
+      [-1, 1].forEach(sx => [-1, 1].forEach(sz => parts.push(box(0.06, 0.62, 0.06, sx * 0.19, 0.3, sz * 0.19, sx * 0.12, -sz * 0.12))));
+      [-1, 1].forEach(s2 => parts.push(box(0.4, 0.05, 0.05, 0, 0.28, s2 * 0.2), box(0.05, 0.05, 0.4, s2 * 0.2, 0.28, 0)));
+      const roof = cyl(0.22, 0, 0.62, 4, 0.97); roof.rotation.y = Math.PI / 4;
+      parts.push(box(0.5, 0.06, 0.5, 0, 0.62, 0), box(0.34, 0.22, 0.34, 0, 0.76, 0), roof);
+    } else if (id === 'hand') {       // open hand, palm out
+      parts = [box(0.42, 0.4, 0.13, 0, 0.2, 0),
+        box(0.09, 0.28, 0.12, -0.155, 0.53, 0), box(0.09, 0.34, 0.12, -0.05, 0.56, 0),
+        box(0.09, 0.32, 0.12, 0.055, 0.55, 0), box(0.09, 0.25, 0.12, 0.16, 0.515, 0),
+        box(0.1, 0.28, 0.12, -0.27, 0.27, 0, 0.6)];
+    } else if (id === 'heart') {      // puffy: thickest in the middle, thin at the rim
+      const pts = [];
+      for (let k = 0; k < 32; k++) {
+        const t = k / 32 * 2 * Math.PI;
+        pts.push([16 * Math.sin(t) ** 3 / 34, (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 34]);
+      }
+      const puff = (x, y, t) => 0.04 + 0.12 * (1 - t * t);
+      parts = [slab(pts, [0, 0], puff, (x, y, t) => -puff(x, y, t), 4)];
+    } else if (id === 'spyglass') {   // three tubes, tilted below
+      parts = [cyl(0.06, 0.26, 0.26, 10, 0.03), cyl(0.44, 0.22, 0.22, 10, 0.22), cyl(0.32, 0.17, 0.17, 10, 0.6),
+        cyl(0.24, 0.13, 0.13, 10, 0.88), cyl(0.05, 0.16, 0.16, 10, 1.02)];
+    } else if (id === 'compass') {    // upright case with a bow, needle through both faces
+      const face = cyl(0.05, 0.74, 0.74, 20, 0); face.rotation.x = Math.PI / 2; face.position.y = 0.45;
+      const needle = slab([[0, 0.33], [0.08, 0], [0, -0.33], [-0.08, 0]], [0, 0], () => 0.07, () => -0.07, 1);
+      needle.position.y = 0.45;
+      parts = [torus(0.8, 0.1, 20, 0.45), face, torus(0.16, 0.05, 10, 0.92), needle, ball(0.08, 0, 0.45, 0)];
+    } else {                          // rolled map: top roll, hanging sheet, bottom roll
+      const top = cyl(0.8, 0.24, 0.24, 10, 0.82); top.rotation.z = Math.PI / 2;
+      const bottom = cyl(0.7, 0.14, 0.14, 10, 0.13); bottom.rotation.z = Math.PI / 2;
+      parts = [top, box(0.66, 0.62, 0.035, 0, 0.48, 0), bottom];
+    }
+    let m = BABYLON.Mesh.MergeMeshes(parts, true, true);
+    if (id === 'spyglass') m.bakeTransformIntoVertices(BABYLON.Matrix.RotationZ(-Math.PI * 0.3));
+    m.refreshBoundingInfo();
+    let bb = m.getBoundingInfo().boundingBox;
+    const s = (SYMBOL_SCALE[id] || 1) / Math.max(bb.maximum.x - bb.minimum.x, bb.maximum.y - bb.minimum.y);
+    m.bakeTransformIntoVertices(BABYLON.Matrix.Translation(-(bb.minimum.x + bb.maximum.x) / 2, -bb.minimum.y, -(bb.minimum.z + bb.maximum.z) / 2)
+      .multiply(BABYLON.Matrix.Scaling(s, s, s)));
+    m.convertToFlatShadedMesh();
+    m.isPickable = false;
+    m.setEnabled(false);
+    return m;
+  }
+  const SYMBOL = {};
+  Object.values(SYMBOL_OPTS).forEach(opts => opts.forEach(([id]) => { SYMBOL[id] = symbolSrc(id); }));
+  const symFor = kind => SYMBOL[v['sym_' + kind] || SYMBOL_OPTS[kind][0][0]];
+  // Coin around the symbol, centred on the symbol's middle (symbol space: the symbol fits [-0.5, 0.5] x [0, 1]).
+  // Each face has an indentation of the same shape, where the flat symbol sits. Built for the current sliders:
+  // outer = rim faces, outside edge and indentation walls, floor = the two indentation floors.
+  // w = width (for the symbol size), top = highest point (for the count above it).
+  const COIN_SHAPES = { circle: { n: 32, r: 0.82, a0: 0 }, hex: { n: 6, r: 0.92, a0: Math.PI / 2 } };
+  let coinSrc = null;
+  function coinSource() {
+    const key = [v.coin, v.coinThick, v.indentSize, v.indentDepth].join();
+    if (coinSrc && coinSrc.key === key) return coinSrc;
+    if (coinSrc) { coinSrc.outer.dispose(); coinSrc.floor.dispose(); }
+    const sh = COIN_SHAPES[v.coin], cy = 0.5, h = v.coinThick / 2, d = Math.min(v.indentDepth, h - 0.005);
+    const ring = (r, z) => Array.from({ length: sh.n }, (_, i) => {
+      const a = sh.a0 + i / sh.n * 2 * Math.PI; return [r * Math.cos(a), cy + r * Math.sin(a), z];
+    });
+    const build = (name, faces) => {
+      const pos = [], nrm = [], idx = [];
+      const tri = (a, b, c, hint) => {
+        const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        const sgn = n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2];
+        const f = (sgn < 0 ? -1 : 1) / (Math.hypot(n[0], n[1], n[2]) || 1);
+        n = n.map(x => x * f);
+        // Babylon front faces: the winding's cross product points against the normal
+        (sgn < 0 ? [a, b, c] : [a, c, b]).forEach(q => { pos.push(q[0], q[1], q[2]); nrm.push(n[0], n[1], n[2]); });
+        idx.push(pos.length / 3 - 3, pos.length / 3 - 2, pos.length / 3 - 1);
+      };
+      faces.forEach(([a, b, c, e, hint]) => { tri(a, b, c, hint); if (e) tri(a, c, e, hint); });
+      const m = new BABYLON.Mesh(name, scene), vd = new BABYLON.VertexData();
+      vd.positions = pos; vd.normals = nrm; vd.indices = idx; vd.uvs = new Array(pos.length / 3 * 2).fill(0);
+      vd.applyToMesh(m); m.isPickable = false; m.setEnabled(false);
+      return m;
+    };
+    // a solid frame (rims, outside edge, hole wall) around one see-through pane: the two floors at the indentation depth
+    const outer = [], floor = [], O1 = ring(sh.r, h), O2 = ring(sh.r, -h);
+    for (const sd of [1, -1]) {
+      const O = sd > 0 ? O1 : O2, I = ring(sh.r * v.indentSize, sd * h), F = ring(sh.r * v.indentSize, sd * (h - d));
+      for (let i = 0; i < sh.n; i++) {
+        const j = (i + 1) % sh.n, mx = (I[i][0] + I[j][0]) / 2, my = (I[i][1] + I[j][1]) / 2 - cy;
+        outer.push([O[i], O[j], I[j], I[i], [0, 0, sd]]);                 // rim
+        if (sd > 0) {                                                       // frame hole wall through the whole coin, facing the centre
+          const B = ring(sh.r * v.indentSize, -h);
+          outer.push([I[i], I[j], B[j], B[i], [-mx, -my, 0]]);
+        }
+        floor.push([[0, cy, sd * (h - d)], F[i], F[j], null, [0, 0, sd]]);
+      }
+    }
+    for (let i = 0; i < sh.n; i++) {
+      const j = (i + 1) % sh.n;
+      outer.push([O1[i], O1[j], O2[j], O2[i], [(O1[i][0] + O1[j][0]) / 2, (O1[i][1] + O1[j][1]) / 2 - cy, 0]]); // outside edge
+    }
+    const xs = O1.map(q => q[0]);
+    coinSrc = { key, outer: build('coinOuter', outer), floor: build('coinFloor', floor), h, d,
+      w: Math.max(...xs) - Math.min(...xs), top: cy + sh.r, bot: cy - sh.r };
+    return coinSrc;
+  }
+
+  // ---- Kind icons for the flat looks: each symbol rendered once, front view, two-tone white on transparent.
+  // The icon meshes live on their own layer, so only the icon camera sees them.
+  BABYLON.Effect.ShadersStore['iconVertexShader'] = `
+    precision highp float;
+    attribute vec3 position;
+    attribute vec3 normal;
+    uniform mat4 world;
+    uniform mat4 worldViewProjection;
+    varying vec3 vN;
+    void main() { vN = normalize(mat3(world) * normal); gl_Position = worldViewProjection * vec4(position, 1.0); }`;
+  BABYLON.Effect.ShadersStore['iconFragmentShader'] = `
+    precision highp float;
+    varying vec3 vN;
+    void main() {
+      float s = 0.55 + 0.45 * max(dot(normalize(vN), normalize(vec3(-0.4, 0.6, 0.7))), 0.0);
+      gl_FragColor = vec4(vec3(s), 1.0);
+    }`;
+  const ICON_LAYER = 0x10000000;
+  cam.layerMask = 0x0FFFFFFF;
+  const iconCam = new BABYLON.FreeCamera('iconCam', new BABYLON.Vector3(0, 0.5, 5), scene);
+  iconCam.setTarget(new BABYLON.Vector3(0, 0.5, 0));
+  iconCam.mode = BABYLON.Camera.ORTHOGRAPHIC_CAMERA;
+  iconCam.orthoLeft = -0.55; iconCam.orthoRight = 0.55; iconCam.orthoTop = 0.55; iconCam.orthoBottom = -0.55;
+  iconCam.layerMask = ICON_LAYER;
+  const iconMat = new BABYLON.ShaderMaterial('iconMat', scene, { vertex: 'icon', fragment: 'icon' },
+    { attributes: ['position', 'normal'], uniforms: ['world', 'worldViewProjection'] });
+  iconMat.backFaceCulling = false;
+  const ICON = {};
+  Object.keys(SYMBOL).forEach(id => {
+    const m = SYMBOL[id].clone('iconSrc' + id); m.material = iconMat; m.layerMask = ICON_LAYER; m.setEnabled(true);
+    const bb = m.getBoundingInfo().boundingBox; m.position.y = (1 - (bb.maximum.y - bb.minimum.y)) / 2;   // centred in the icon
+    const rt = new BABYLON.RenderTargetTexture('icon' + id, 128, scene, false);
+    rt.activeCamera = iconCam; rt.renderList = [m]; rt.clearColor = new BABYLON.Color4(0, 0, 0, 0);
+    rt.refreshRate = BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+    rt.hasAlpha = true; rt.wrapU = rt.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+    scene.customRenderTargets.push(rt);
+    ICON[id] = rt;
+  });
+  const iconFor = kind => ICON[v['sym_' + kind] || SYMBOL_OPTS[kind][0][0]];
+
+  // P1 glyph data for the terrain shader: up to 32 Flags, row 0 = (x, z, kind slot, alpha), row 1 = colour
+  const GMAX = 32;
+  const GLYPH = { n: 0, arr: new Float32Array(GMAX * 2 * 4), up: new BABYLON.Vector2(0, 1), right: new BABYLON.Vector2(1, 0) };
+  GLYPH.tex = BABYLON.RawTexture.CreateRGBATexture(GLYPH.arr, GMAX, 2, scene, false, false,
+    BABYLON.Texture.NEAREST_SAMPLINGMODE, BABYLON.Constants.TEXTURETYPE_FLOAT);
+
+  // P2 beam: soft vertical gradient (white, alpha only), brighter at the foot
+  const BEAM_TEX = new BABYLON.DynamicTexture('beamTex', { width: 32, height: 128 }, scene, false);
+  {
+    const ctx = BEAM_TEX.getContext(), img = ctx.createImageData(32, 128);
+    for (let y = 0; y < 128; y++) for (let x = 0; x < 32; x++) {
+      const h = 1 - Math.abs((x + 0.5) / 16 - 1), up = y / 127, o = (y * 32 + x) * 4;
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = 255;
+      img.data[o + 3] = Math.round(255 * h * h * (0.3 + 0.7 * up));
+    }
+    ctx.putImageData(img, 0, 0);
+    BEAM_TEX.hasAlpha = true;
+    BEAM_TEX.update();
+  }
+  // Light beam: full at the foot, fading out over the top lbFade cells, and from the centre to the sides
+  BABYLON.Effect.ShadersStore['lbeamVertexShader'] = `
+    precision highp float;
+    attribute vec3 position;
+    attribute vec2 uv;
+    uniform mat4 worldViewProjection;
+    varying vec2 vUV;
+    void main() { vUV = uv; gl_Position = worldViewProjection * vec4(position, 1.0); }`;
+  BABYLON.Effect.ShadersStore['lbeamFragmentShader'] = `
+    precision highp float;
+    uniform vec3 color;
+    uniform float alpha, height, fade, side, curve;
+    varying vec2 vUV;
+    void main() {
+      float xn = vUV.x * 2.0 - 1.0;
+      float edge = curve * (1.0 - sqrt(max(1.0 - xn * xn, 0.0)));
+      if (vUV.y * height < edge) discard;
+      float vf = fade > 0.0 ? smoothstep(0.0, 1.0, (1.0 - vUV.y) * height / fade) : 1.0;
+      float sf = side > 0.0 ? smoothstep(0.0, 1.0, (1.0 - abs(vUV.x * 2.0 - 1.0)) / side) : 1.0;
+      float a = alpha * vf * sf;
+      if (a <= 0.002) discard;
+      gl_FragColor = vec4(color, a);
+    }`;
+  // Light the beams cast on the terrain: up to 32, row 0 = (x, z, ground y, strength), row 1 = (colour, radius)
+  const LIGHT = { n: 0, arr: new Float32Array(GMAX * 2 * 4) };
+  LIGHT.tex = BABYLON.RawTexture.CreateRGBATexture(LIGHT.arr, GMAX, 2, scene, false, false,
+    BABYLON.Texture.NEAREST_SAMPLINGMODE, BABYLON.Constants.TEXTURETYPE_FLOAT);
+  const symMat = (name, color) => {
+    const m = new BABYLON.StandardMaterial(name, scene);
+    m.diffuseColor = color; m.emissiveColor = color.scale(0.3); m.specularColor = BABYLON.Color3.Black();
+    return m;
+  };
+
+  // Fuzziness: a soft halo in faction colour around the symbols only (glow layer, include list)
+  scene.setRenderingAutoClearDepthStencil(1, false);
+  const glow = new BABYLON.GlowLayer('fuzz', scene, { blurKernelSize: 32 });
+  glow.customEmissiveColorSelector = (mesh, subMesh, material, result) => {
+    const c = material.diffuseColor; result.set(c.r * 0.6, c.g * 0.6, c.b * 0.6, material.alpha);
+  };
+  onParam.fuzz = () => {
+    glow.isEnabled = v.fuzz > 0;
+    glow.intensity = v.fuzz;
+    glow.blurKernelSize = Math.round(8 + 56 * v.fuzz);
+  };
+  onParam.fuzz();
+
+  // Ground circle: a soft disc or a thin ring, faint, never fogged
+  BABYLON.Effect.ShadersStore['circleVertexShader'] = `
+    precision highp float;
+    attribute vec3 position;
+    uniform mat4 worldViewProjection;
+    varying vec2 vP;
+    void main() { vP = position.xz; gl_Position = worldViewProjection * vec4(position, 1.0); }`;
+  BABYLON.Effect.ShadersStore['circleFragmentShader'] = `
+    #extension GL_OES_standard_derivatives : enable
+    precision highp float;
+    uniform vec3 color;
+    uniform float alpha, radius, ring;
+    varying vec2 vP;
+    void main() {
+      float d = length(vP), fw = fwidth(d);
+      float disc = 1.0 - smoothstep(radius * 0.55, radius, d);
+      float rim = 1.0 - smoothstep(0.02, 0.02 + fw * 1.5, abs(d - radius + 0.025));
+      float a = alpha * mix(disc, rim, ring);
+      if (a <= 0.004) discard;
+      gl_FragColor = vec4(color, a);
+    }`;
+  const circleSrc = BABYLON.MeshBuilder.CreateGround('circle', { width: 1.6, height: 1.6 }, scene);
+  circleSrc.setEnabled(false);
+
+  // Number texture for the assigned count, faction colour on a dark outline
+  function countTex(name, hex) {
+    const t = new BABYLON.DynamicTexture(name, { width: 128, height: 64 }, scene, true);
+    t.hasAlpha = true;
+    t.setCount = n => {
+      if (t.shownCount === n) return;
+      t.shownCount = n;
+      const ctx = t.getContext();
+      ctx.clearRect(0, 0, 128, 64);
+      ctx.font = '600 50px Inter, system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round'; ctx.lineWidth = 10; ctx.strokeStyle = '#141518';
+      ctx.strokeText(String(n), 64, 34);
+      ctx.fillStyle = hex; ctx.fillText(String(n), 64, 34);
+      t.update();
+    };
+    return t;
+  }
+  const textMat = (name, tex) => {
+    const m = new BABYLON.StandardMaterial(name, scene);
+    m.disableLighting = true; m.emissiveTexture = tex; m.opacityTexture = tex;
+    m.diffuseColor = BABYLON.Color3.Black(); m.specularColor = BABYLON.Color3.Black();
+    return m;
+  };
+
+  // ---- Units (faction 1 violet, 2 amber, 0 Neutral)
+  const units = [], unitMats = [];
+  const STARTS = [
+    [1, C - 3, C - 2], [1, C + 2, C - 3], [1, C, C + 2], [1, C - 4, C + 3], [1, C + 4, C + 1], [1, C - 2, C - 4],
+    [2, C + 6, C + 9], [2, C + 9, C + 11], [2, C + 4, C + 12],
+    [0, C + 12, C - 3], [0, C + 13, C - 1],
+  ];
+  STARTS.forEach(([fac, x, z], i) => {
+    const shape = SHAPES[i % SHAPES.length], fill = fac === 0 ? 0.5 : 0.6 + 0.3 * ((i * 37 % 10) / 10);
+    const solidMat = mkFlat('flat' + i, 0, shape.h, FAC[fac], fill), emptyMat = mkFlat('flatEmpty' + i, 1, shape.h, FAC[fac], fill);
+    unitMats.push(solidMat, emptyMat);
+    const solid = shape.mesh.clone('unit' + i); solid.setEnabled(true); solid.material = solidMat;
+    const empty = shape.mesh.clone('unitEmpty' + i); empty.setEnabled(true); empty.material = emptyMat;
+    [solid, empty].forEach(m => { m.isPickable = false; });
+    units.push({ i, fac, shape, solid, empty,
+      x: x + 0.5, z: z + 0.5, px: x + 0.5, pz: z + 0.5, tx: x + 0.5, tz: z + 0.5, heading: 0,
+      home: [x + 0.5, z + 0.5], flag: null, goal: null, stuck: 0 });
+  });
+
+  // ---- Fake sim
+  const blocked = (x, z) => x < 0 || z < 0 || x >= W || z >= D || height[z * W + x] === 1;
+  const BODY = 0.3;
+  function fits(px, pz) {
+    const x0 = Math.floor(px - BODY), x1 = Math.floor(px + BODY), z0 = Math.floor(pz - BODY), z1 = Math.floor(pz + BODY);
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      if (!blocked(x, z)) continue;
+      const cx = Math.max(x, Math.min(px, x + 1)), cz = Math.max(z, Math.min(pz, z + 1));
+      if ((px - cx) ** 2 + (pz - cz) ** 2 < BODY * BODY) return false;
+    }
+    return true;
+  }
+  function segTouches(x0, z0, x1, z1, bx, bz) {
+    let t0 = 0, t1 = 1;
+    const dx = x1 - x0, dz = z1 - z0;
+    const p = [-dx, dx, -dz, dz], qq = [x0 - bx, bx + 1 - x0, z0 - bz, bz + 1 - z0];
+    for (let i = 0; i < 4; i++) {
+      if (p[i] === 0) { if (qq[i] < 0) return false; continue; }
+      const r = qq[i] / p[i];
+      if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    return true;
+  }
+  function sightOf(u, out) {
+    const ox = Math.floor(u.x), oz = Math.floor(u.z), R = SIGHT;
+    const blockers = [];
+    for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++)
+      if ((dx || dz) && blocked(ox + dx, oz + dz) && ox + dx >= 0 && oz + dz >= 0 && ox + dx < W && oz + dz < D) blockers.push(ox + dx, oz + dz);
+    for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
+      if (dx * dx + dz * dz > R * R) continue;
+      const tx = ox + dx, tz = oz + dz;
+      if (tx < 0 || tz < 0 || tx >= W || tz >= D) continue;
+      const i = tz * W + tx;
+      if (vis[i]) continue;
+      let seen = true;
+      const ax = ox + 0.5, az = oz + 0.5, bx = tx + 0.5, bz = tz + 0.5;
+      const mnx = Math.min(ox, tx), mxx = Math.max(ox, tx), mnz = Math.min(oz, tz), mxz = Math.max(oz, tz);
+      for (let k = 0; k < blockers.length; k += 2) {
+        const cx = blockers[k], cz = blockers[k + 1];
+        if (cx === tx && cz === tz) continue;
+        if (cx < mnx - 1 || cx > mxx || cz < mnz - 1 || cz > mxz) continue;
+        if (segTouches(ax, az, bx, bz, cx, cz)) { seen = false; break; }
+      }
+      if (seen) { vis[i] = 1; out.push(i); }
+    }
+  }
+
+  // Flags: { id, fac, kind, cell: [x, z] | null, unit: index | null }. One per anchor per faction.
+  const QUOTA = 2;
+  const ROAM_R = 4;     // once at a Flag (or given up getting there), its units roam this far around its anchor
+  const flags = new Map();
+  let flagSeq = 0, pending = [];
+  const sameAnchor = (f, a) => a.unit !== undefined ? f.unit === a.unit : f.cell && f.cell[0] === a.cell[0] && f.cell[1] === a.cell[1];
+  function killFlag(f) {
+    flags.delete(f.id);
+    units.forEach(u => { if (u.flag === f.id) { u.flag = null; u.goal = null; } });
+  }
+  // Inputs phase: only Guard may anchor to a unit, and only to an own unit. Else the input is dropped.
+  function applyInput(p) {
+    const a = p.anchor;
+    if (a.unit !== undefined && (p.kind !== 'guard' || units[a.unit].fac !== p.fac)) { p.dropped = true; return; }
+    flags.forEach(f => { if (f.fac === p.fac && sameAnchor(f, a)) killFlag(f); });
+    const f = { id: ++flagSeq, fac: p.fac, kind: p.kind, cell: a.cell || null, unit: a.unit !== undefined ? a.unit : null };
+    flags.set(f.id, f);
+    p.flagId = f.id;
+  }
+  const anchorXZ = f => f.unit !== null ? [units[f.unit].x, units[f.unit].z] : [f.cell[0] + 0.5, f.cell[1] + 0.5];
+  function stepTo(u, gx, gz, sp) {
+    const dx = gx - u.x, dz = gz - u.z, dist = Math.hypot(dx, dz);
+    if (dist < 0.05) return 'there';
+    const s = Math.min(sp, dist), nx = u.x + dx / dist * s, nz = u.z + dz / dist * s;
+    if (!fits(nx, nz)) return 'blocked';
+    u.x = nx; u.z = nz; u.heading = Math.atan2(dz, dx);
+    return dist <= sp ? 'there' : 'moved';
+  }
+  function freeNear(x, z, r) {
+    for (let k = 0; k < 20; k++) {
+      const gx = x + (rnd() * 2 - 1) * r, gz = z + (rnd() * 2 - 1) * r;
+      if (fits(gx, gz)) return [gx, gz];
+    }
+    return [x, z];
+  }
+  let tickNo = 0, lastTick = performance.now(), paused = false;
+  const fogS = now => v.fadeMs <= 0 ? 1 : Math.min(1, (now - lastTick) / v.fadeMs);
+  function tick() {
+    tickNo++;
+    // Inputs
+    const due = pending.filter(p => p.due <= tickNo);
+    pending = pending.filter(p => p.due > tickNo);
+    due.forEach(applyInput);
+    // Recruitment: FlagId order, at most one recruit per Flag per tick, nearest unassigned first (all accept)
+    [...flags.values()].sort((a, b) => a.id - b.id).forEach(f => {
+      if (units.filter(u => u.flag === f.id).length >= QUOTA) return;
+      const [ax, az] = anchorXZ(f);
+      let best = null, bd = Infinity;
+      units.forEach(u => {
+        if (u.fac !== f.fac || u.flag !== null || u.i === f.unit) return;
+        const d = (u.x - ax) ** 2 + (u.z - az) ** 2;
+        if (d < bd) { bd = d; best = u; }
+      });
+      if (best) { best.flag = f.id; best.goal = null; best.stuck = 0; best.roam = false; }
+    });
+    // Behaviours and movement
+    units.forEach(u => {
+      u.px = u.x; u.pz = u.z;
+      const f = u.flag !== null ? flags.get(u.flag) : null;
+      if (f) {
+        const [ax, az] = anchorXZ(f);
+        // Every kind: get as close to the anchor as possible, then roam around it.
+        if (!u.roam) {
+          if (Math.hypot(ax - u.x, az - u.z) < 1 || u.stuck > 25) {     // arrived, or gave up (stuck long enough)
+            if (f.kind === 'explore') { killFlag(f); return; }          // Flag completion: Explore ends there
+            u.roam = true; u.goal = null;
+          } else {
+            if (stepTo(u, ax, az, 0.3) === 'blocked') { u.stuck++; const g = freeNear(u.x, u.z, 1.5); stepTo(u, g[0], g[1], 0.3); }
+            return;
+          }
+        }
+        // Roam: a new random spot near the anchor whenever one is reached or blocked
+        if (!u.goal || Math.hypot(u.goal[0] - ax, u.goal[1] - az) > ROAM_R + 0.5) u.goal = freeNear(ax, az, ROAM_R);
+        if (stepTo(u, u.goal[0], u.goal[1], 0.3) !== 'moved') u.goal = freeNear(ax, az, ROAM_R);
+        return;
+      }
+      const R = u.fac === 0 ? 2.5 : 8, sp = u.fac === 0 ? 0.12 : 0.25;
+      if (!u.goal) u.goal = freeNear(u.fac === 0 ? u.home[0] : u.x, u.fac === 0 ? u.home[1] : u.z, R);
+      if (stepTo(u, u.goal[0], u.goal[1], sp) !== 'moved') u.goal = null;
+    });
+    // Violet faction's Visible set, fog amounts, Terrain memory refresh (as in terrain.html)
+    const prevList = visList;
+    prevList.forEach(i => { vis[i] = 0; });
+    visList = [];
+    units.forEach(u => { if (u.fac === 1) sightOf(u, visList); });
+    const s = fogS(performance.now());
+    fading.forEach(i => {
+      const shown = kPrev[i] + (kNew[i] - kPrev[i]) * s;
+      kPrev[i] = Math.abs(kNew[i] - shown) < 1 ? kNew[i] : Math.round(shown);
+    });
+    const dimB = dimByte();
+    prevList.forEach(i => { kNew[i] = dimB; });
+    visList.forEach(i => { kNew[i] = 0; });
+    const cand = fading.concat(prevList, visList);
+    fading = [];
+    cand.forEach(i => { if (kPrev[i] !== kNew[i] && !inFade[i]) { inFade[i] = 1; fading.push(i); } });
+    fading.forEach(i => { inFade[i] = 0; });
+    visList.forEach(i => {
+      const m = height[i] ? 2 : 1;
+      if (mem[i] !== m) { mem[i] = m; markDirty(i % W, (i / W) | 0); }
+    });
+    fogVer++;
+    lastTick = performance.now();
+    rebuildDirty();
+  }
+  let tickTimer = null;
+  const scheduleTicks = () => {
+    clearInterval(tickTimer);
+    if (!paused) tickTimer = setInterval(tick, 1000 / v.tickRate);
+  };
+  onParam.tickRate = scheduleTicks;
+
+  // ---- Placing: the player sends an input. The sim applies it inputDelay ticks later (or drops it).
+  let ghostSeq = 0;
+  function sendInput(kind, anchor) {
+    const p = { fac: 1, kind, anchor, due: tickNo + Math.round(v.inputDelay), dropped: false, flagId: null };
+    pending.push(p);
+    if (v.appear === 'ghost') makeVisual({ ghost: p, fac: 1, kind, key: 'g' + (++ghostSeq) });
+    return p;
+  }
+  const centreCell = () => [Math.floor(cam.target.x), Math.floor(cam.target.z)];
+  function nearestFlag() {
+    let best = null, bd = Infinity;
+    flags.forEach(f => {
+      if (v.view !== 'obs' && f.fac !== 1) return;
+      const [x, z] = anchorXZ(f), d = (x - cam.target.x) ** 2 + (z - cam.target.z) ** 2;
+      if (d < bd) { bd = d; best = f; }
+    });
+    return best;
+  }
+
+  // Preset Flags: every kind, a Flag behind a block, one on a dimmed cell, one on void,
+  // a Guard on a unit, and one cell flagged by both factions (Observer overlap)
+  function clearLine(x0, z0, x1, z1) {
+    const n = Math.ceil(Math.hypot(x1 - x0, z1 - z0) * 4);
+    for (let k = 0; k <= n; k++) if (!fits(x0 + (x1 - x0) * k / n, z0 + (z1 - z0) * k / n)) return false;
+    return true;
+  }
+  function voidTarget() {
+    for (let r = 26; r < 60; r++) for (let a = 0; a < 32; a++) {
+      const ang = a / 32 * 2 * Math.PI, x = Math.floor(C + 12 + Math.cos(ang) * r), z = Math.floor(C + 2 + Math.sin(ang) * r);
+      if (x > 0 && z > 0 && x < W && z < D && clearLine(C + 12.5, C + 2.5, x + 0.5, z + 0.5)) return [x, z];
+    }
+    return [C + 26, C + 2];
+  }
+  // A patch explored earlier but out of sight now (dimmed)
+  for (let z = C + 9; z <= C + 14; z++) for (let x = C - 15; x <= C - 10; x++) {
+    const i = z * W + x; mem[i] = height[i] ? 2 : 1; kNew[i] = kPrev[i] = dimByte(); markDirty(x, z);
+  }
+  [
+    [1, 'attack', { cell: [C + 3, C - 5] }],    // right behind the long block run, from the start Facing
+    [1, 'guard', { cell: [C - 3, C + 2] }],
+    [1, 'guard', { unit: 0 }],
+    [1, 'guard', { cell: [C - 10, C - 10] }],
+    [1, 'persuade', { cell: [C + 11, C - 2] }], // next to the two Neutral units
+    [1, 'explore', { cell: voidTarget() }],     // on void
+    [1, 'explore', { cell: [C - 12, C + 12] }], // on a dimmed cell
+    [2, 'attack', { cell: [C - 3, C + 2] }],    // same cell as a violet Guard
+    [2, 'guard', { cell: [C + 7, C + 10] }],
+  ].forEach(([fac, kind, anchor]) => applyInput({ fac, kind, anchor }));
+
+  // ---- Flag visuals (Renderer side). A visual follows a Flag in the view, or is a ghost for a sent input.
+  const visuals = [];
+  function makeVisual(o) {
+    const key = o.key, fac = o.fac;
+    const root = new BABYLON.TransformNode('flag' + key, scene);
+    const spin = new BABYLON.TransformNode('spin' + key, scene); spin.parent = root;
+    const mat = symMat('sym' + key, FAC[fac]);
+    mat.needDepthPrePass = true;               // no inner faces showing through when see-through
+    const symbol = symFor(o.kind).clone('symbol' + key); symbol.parent = spin; symbol.material = mat; symbol.setEnabled(true);
+    glow.addIncludedOnlyMesh(symbol);
+    const circleMat = new BABYLON.ShaderMaterial('circle' + key, scene, { vertex: 'circle', fragment: 'circle' },
+      { attributes: ['position'], uniforms: ['worldViewProjection', 'color', 'alpha', 'radius', 'ring'], needAlphaBlending: true });
+    circleMat.setColor3('color', FAC[fac]); circleMat.disableDepthWrite = true; circleMat.backFaceCulling = false;
+    const circle = circleSrc.clone('circle' + key); circle.material = circleMat; circle.setEnabled(false);
+    const tex = countTex('cnt' + key, FAC_HEX[fac]), tmat = textMat('cntMat' + key, tex);
+    const face = BABYLON.MeshBuilder.CreatePlane('face' + key, { width: 0.8, height: 0.4 }, scene);
+    face.parent = root; face.material = tmat; face.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL;
+    // Spinning number: two planes back to back, each readable from its own side, never mirrored
+    const spinA = BABYLON.MeshBuilder.CreatePlane('spinA' + key, { width: 0.8, height: 0.4 }, scene);
+    const spinB = spinA.clone('spinB' + key); spinB.rotation.y = Math.PI;
+    [spinA, spinB].forEach(p => { p.parent = spin; p.material = tmat; p.position.y = 1.3; });
+    const dots = [];
+    // Flat looks: unlit materials in faction colour. With lighting off the colour comes from emissive
+    // (times the diffuse texture). diffuseColor stays set because the glow layer reads it.
+    const unlit = (name, tex, opacity) => {
+      const m = new BABYLON.StandardMaterial(name, scene);
+      m.disableLighting = true; m.diffuseColor = FAC[fac]; m.emissiveColor = FAC[fac]; m.specularColor = BABYLON.Color3.Black();
+      if (tex) { m.diffuseTexture = tex; m.useAlphaFromDiffuseTexture = true; }
+      if (opacity) m.opacityTexture = opacity;
+      return m;
+    };
+    const flat = unlit('flat' + key, iconFor(o.kind));
+    const icon = BABYLON.MeshBuilder.CreatePlane('icon' + key, { size: 1 }, scene);
+    icon.material = flat; icon.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL;
+    const beamMat = unlit('beamMat' + key, null, BEAM_TEX); beamMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
+    const beam = BABYLON.MeshBuilder.CreatePlane('beam' + key, { size: 1 }, scene);
+    beam.material = beamMat; beam.billboardMode = BABYLON.Mesh.BILLBOARDMODE_Y;
+    const stalkMat = unlit('stalkMat' + key);
+    const stalk = BABYLON.MeshBuilder.CreateCylinder('stalk' + key, { height: 1, diameter: 1, tessellation: 6 }, scene);
+    stalk.material = stalkMat;
+    const pulseMat = new BABYLON.ShaderMaterial('pulse' + key, scene, { vertex: 'circle', fragment: 'circle' },
+      { attributes: ['position'], uniforms: ['worldViewProjection', 'color', 'alpha', 'radius', 'ring'], needAlphaBlending: true });
+    pulseMat.setColor3('color', FAC[fac]); pulseMat.disableDepthWrite = true; pulseMat.backFaceCulling = false;
+    const pulse = circleSrc.clone('pulse' + key); pulse.material = pulseMat; pulse.scaling.setAll(2);
+    // Light beam from the ground: additive, colour from white to faction colour (set every frame)
+    const lbeamMat = new BABYLON.ShaderMaterial('lbeamMat' + key, scene, { vertex: 'lbeam', fragment: 'lbeam' },
+      { attributes: ['position', 'uv'], uniforms: ['worldViewProjection', 'color', 'alpha', 'height', 'fade', 'side', 'curve'], needAlphaBlending: true });
+    lbeamMat.alphaMode = BABYLON.Engine.ALPHA_ADD; lbeamMat.disableDepthWrite = true; lbeamMat.backFaceCulling = false;
+    const lbeam = BABYLON.MeshBuilder.CreatePlane('lbeam' + key, { size: 1 }, scene);
+    lbeam.material = lbeamMat; lbeam.billboardMode = BABYLON.Mesh.BILLBOARDMODE_Y;
+    // Drawn after everything else (group 1 keeps the depth): opaque things hide it, a see-through coin does not
+    lbeam.renderingGroupId = 1;
+    // Coin around the symbol: a darker shade of the faction colour, so the symbol stands out on it
+    // Coin meshes are cloned from coinSource() when shown (see updateVisuals). Colours are set every frame.
+    const coinMat = symMat('coinMat' + key, FAC[fac]), indentMat = symMat('indentMat' + key, FAC[fac]);
+    // The symbol on the coin: its flat icon on both indentation floors, each readable from its own side, never mirrored
+    const decalMat = unlit('decalMat' + key, iconFor(o.kind));
+    const decalB = BABYLON.MeshBuilder.CreatePlane('decalB' + key, { size: 1.1 }, scene);
+    const decalF = decalB.clone('decalF' + key); decalF.rotation.y = Math.PI;
+    [decalF, decalB].forEach(d => { d.parent = spin; d.material = decalMat; });
+    [icon, beam, stalk].forEach(m => glow.addIncludedOnlyMesh(m));
+    [symbol, circle, face, spinA, spinB, icon, beam, stalk, pulse, lbeam, decalF, decalB].forEach(m => { m.isPickable = false; m.setEnabled(false); });
+    const vz = { key, fac, kind: o.kind, flagId: o.flagId || null, ghost: o.ghost || null, root, spin, symbol, mat, circle, circleMat,
+      tex, tmat, face, spinA, spinB, dots, flat, icon, beamMat, beam, stalkMat, stalk, pulseMat, pulse, lbeamMat, lbeam, coinMat, indentMat, decalMat, coin: null, coinFloor: null, coinKey: null, decalF, decalB,
+      state: o.ghost ? 'ghost' : 'live', t0: performance.now(), a0: 0, s0: 0.4, ang: 0, alpha: 0, scale: 0.4 };
+    visuals.push(vz);
+    return vz;
+  }
+  function disposeVisual(vz) {
+    dropCoin(vz);
+    [vz.symbol, vz.icon, vz.beam, vz.stalk].forEach(m => glow.removeIncludedOnlyMesh(m));
+    [vz.symbol, vz.circle, vz.face, vz.spinA, vz.spinB, vz.icon, vz.beam, vz.stalk, vz.pulse, vz.lbeam, vz.decalF, vz.decalB].concat(vz.dots).forEach(m => m.dispose());
+    [vz.mat, vz.circleMat, vz.tmat, vz.flat, vz.beamMat, vz.stalkMat, vz.pulseMat, vz.lbeamMat, vz.coinMat, vz.indentMat, vz.decalMat].forEach(m => m.dispose());
+    vz.tex.dispose(); vz.spin.dispose(); vz.root.dispose();
+  }
+  function dropCoin(vz) {
+    if (!vz.coin) return;
+    [vz.coin, vz.coinFloor].forEach(m => { glow.removeIncludedOnlyMesh(m); m.dispose(); });
+    vz.coin = vz.coinFloor = vz.coinKey = null;
+  }
+  const unitTop = u => u.shape.h;
+  // Where a visual sits: anchor X/Z, ground Y, whether the circle shows (cell anchor on a known cell)
+  function placeOf(o) {
+    if (o.unit !== null && o.unit !== undefined) {
+      const u = units[o.unit], t = interpT;
+      return { x: u.px + (u.x - u.px) * t, z: u.pz + (u.z - u.pz) * t, ground: unitTop(u), floor: 0, unit: true, circle: false };
+    }
+    const [cx, cz] = o.cell, m = cellMem(cz * W + cx);
+    return { x: cx + 0.5, z: cz + 0.5, ground: m === 2 ? v.blockH : 0, floor: m === 2 ? v.blockH : 0, unit: false, circle: m !== 0 };
+  }
+  let interpT = 1;
+  // Details on hover: the Flag whose anchor is nearest the pointer on screen, within 40 px
+  const pointer = { x: 0, y: 0, in: false };
+  canvas.addEventListener('pointermove', e => {
+    const k = canvas.width / Math.max(1, canvas.clientWidth);
+    pointer.x = e.offsetX * k; pointer.y = e.offsetY * k; pointer.in = true;
+  });
+  canvas.addEventListener('pointerleave', () => { pointer.in = false; });
+  let hoverId = null;
+  function findHover() {
+    hoverId = null;
+    if (!pointer.in) return;
+    const vp = cam.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight()), m = scene.getTransformMatrix();
+    let bd = 40 * canvas.width / Math.max(1, canvas.clientWidth);
+    visuals.forEach(vz => {
+      if (!vz.last || vz.flagId === null || vz.state === 'dying') return;
+      const sp = BABYLON.Vector3.Project(new BABYLON.Vector3(vz.last.x, vz.last.ground + 0.3, vz.last.z), BABYLON.Matrix.IdentityReadOnly, m, vp);
+      const d = Math.hypot(sp.x - pointer.x, sp.y - pointer.y);
+      if (d < bd) { bd = d; hoverId = vz.flagId; }
+    });
+  }
+  function updateVisuals(now, dt) {
+    findHover();
+    const shown = [...flags.values()].filter(f => v.view === 'obs' || f.fac === 1);
+    const shownIds = new Set(shown.map(f => f.id));
+    // Adopt a confirmed ghost, add new Flags, fade out the ones gone from the view
+    shown.forEach(f => {
+      if (visuals.some(vz => vz.flagId === f.id)) return;
+      const g = visuals.find(vz => vz.state === 'ghost' && vz.ghost.flagId === f.id);
+      if (g) { g.flagId = f.id; g.state = 'live'; g.t0 = now; g.a0 = g.alpha; g.s0 = g.scale; return; }
+      const vz = makeVisual({ key: 'f' + f.id, fac: f.fac, kind: f.kind, flagId: f.id });
+      vz.a0 = 0; vz.t0 = now;
+    });
+    visuals.forEach(vz => {
+      const gone = vz.state === 'live' && !shownIds.has(vz.flagId);
+      const dropped = vz.state === 'ghost' && vz.ghost.dropped;
+      if (gone || dropped) { vz.state = 'dying'; vz.t0 = now; vz.a0 = vz.alpha; vz.s0 = vz.scale; }
+    });
+    const ppu = engine.getRenderHeight() / (cam.orthoTop - cam.orthoBottom);
+    const zoomK = v.zoomMode === 'minpx' ? Math.max(1, v.minPx / (v.symbolSize * ppu)) : 1;
+    const S = v.symbolSize * zoomK;
+    const far = v.farIcon === 'on' && cellsVisible > v.farZoom;
+    // Glyph axes: screen-up and screen-right projected on the ground, so a glyph stays upright at every Facing
+    const fwd = cam.getDirection(BABYLON.Axis.Z), rgt = cam.getDirection(BABYLON.Axis.X), fwdH = Math.hypot(fwd.x, fwd.z) || 1;
+    GLYPH.up.set(fwd.x, fwd.z).normalize(); GLYPH.right.set(rgt.x, rgt.z).normalize();
+    GLYPH.n = 0; LIGHT.n = 0;
+    for (let k = visuals.length - 1; k >= 0; k--) {
+      const vz = visuals[k];
+      const f = vz.flagId !== null ? flags.get(vz.flagId) : null;
+      // A dying visual stays where it was last drawn
+      const src = f || (vz.ghost ? { cell: vz.ghost.anchor.cell, unit: vz.ghost.anchor.unit } : null);
+      if ((vz.state !== 'dying' || !vz.last) && src) vz.last = placeOf(src);
+      const p = vz.last;
+      if (!p) { disposeVisual(vz); visuals.splice(k, 1); continue; }
+      // Alpha and scale by state over the same time: ghost and live grow and fade in (to ghost or full opacity),
+      // dying shrinks and fades out. Each starts from where the visual was.
+      const d = v.fadeOutMs > 0 ? Math.min(1, (now - vz.t0) / v.fadeOutMs) : 1;
+      let a, sc;
+      if (vz.state === 'dying') {
+        a = vz.a0 * (1 - d); sc = vz.s0 * (1 - 0.6 * d);
+        if (d >= 1) { disposeVisual(vz); visuals.splice(k, 1); continue; }
+      } else {
+        a = vz.a0 + ((vz.state === 'ghost' ? v.ghostA : 1) - vz.a0) * d; sc = vz.s0 + (1 - vz.s0) * d;
+      }
+      vz.alpha = a; vz.scale = sc;
+      if (vz.state === 'live') vz.ang += dt * v.spinDeg * Math.PI / 180;
+      const op = a * v.symbolOpacity;
+      vz.mat.alpha = op; vz.flat.alpha = op; vz.stalkMat.alpha = op; vz.beamMat.alpha = op;
+      vz.coinMat.alpha = a * v.frameOpacity; vz.indentMat.alpha = op; vz.decalMat.alpha = op;
+      vz.root.position.set(p.x, 0, p.z);
+      // Which parts the chosen look uses. P4 replaces any look with the flat icon when zoomed out.
+      const look = far ? 'far' : v.look;
+      const show3d = look === 'spin' || look === 'stalk';
+      const showIcon = look === 'beam' || look === 'far' || (look === 'glyph' && p.unit);
+      const bottom = p.floor + v.hover;
+      // Coin: replaces the 3D symbol with a coin carrying the flat symbol on both faces
+      const coinOn = show3d && v.coin !== 'none';
+      vz.symbol.setEnabled(show3d && !coinOn);
+      if (coinOn) {
+        const cs0 = coinSource();
+        if (vz.coinKey !== cs0.key) {
+          dropCoin(vz);
+          vz.coin = cs0.outer.clone('coin' + vz.key); vz.coin.material = vz.coinMat;
+          vz.coinFloor = cs0.floor.clone('coinFloor' + vz.key); vz.coinFloor.material = vz.indentMat;
+          [vz.coin, vz.coinFloor].forEach(m => { m.parent = vz.spin; m.isPickable = false; m.setEnabled(true); glow.addIncludedOnlyMesh(m); });
+          vz.coinKey = cs0.key;
+        }
+        const tint = (m, b) => { m.diffuseColor = FAC[vz.fac].scale(b); m.emissiveColor = FAC[vz.fac].scale(b * 0.3); };
+        tint(vz.coinMat, v.coinBright); tint(vz.indentMat, v.indentBright);
+        vz.decalMat.emissiveColor = FAC[vz.fac].scale(v.symBright);
+      } else dropCoin(vz);
+      const cc = coinOn ? coinSource() : null, ds = coinOn ? v.coinRatio * cc.w : 1;
+      [[vz.decalF, 1], [vz.decalB, -1]].forEach(([d, side]) => {
+        d.setEnabled(coinOn);
+        d.position.set(0, 0.5, coinOn ? side * (cc.h - cc.d + 0.004) : 0);
+        d.scaling.setAll(ds);
+      });
+      // Light beam from the ground (any look but the far icon), and the light it casts on the terrain
+      const lbOn = v.lightBeam === 'on' && look !== 'far';
+      const lbCol = BABYLON.Color3.Lerp(BABYLON.Color3.White(), FAC[vz.fac], v.lbSat);
+      vz.lbeam.setEnabled(lbOn);
+      const lbR = v.lbWidth / 2;
+      vz.lbeam.position.set(p.x - fwd.x / fwdH * lbR, p.ground + v.lbHeight / 2, p.z - fwd.z / fwdH * lbR);
+      vz.lbeam.scaling.set(v.lbWidth, v.lbHeight, 1);
+      vz.lbeamMat.setColor3('color', lbCol); vz.lbeamMat.setFloat('alpha', a * v.lbOpacity);
+      vz.lbeamMat.setFloat('curve', 0.7071 * lbR); vz.lbeamMat.setFloat('height', v.lbHeight); vz.lbeamMat.setFloat('fade', v.lbFade); vz.lbeamMat.setFloat('side', v.lbSide);
+      if (lbOn && v.lbLight > 0 && LIGHT.n < GMAX) {
+        const o = LIGHT.n * 4, o2 = (GMAX + LIGHT.n) * 4;
+        LIGHT.arr[o] = p.x; LIGHT.arr[o + 1] = p.z; LIGHT.arr[o + 2] = p.ground; LIGHT.arr[o + 3] = v.lbLight * a * 0.5;
+        LIGHT.arr[o2] = lbCol.r; LIGHT.arr[o2 + 1] = lbCol.g; LIGHT.arr[o2 + 2] = lbCol.b; LIGHT.arr[o2 + 3] = 3;
+        LIGHT.n++;
+      }
+      // Flat icon: on the beam's top, or standing just above the anchor (far zoom, glyph on a unit)
+      const iconSize = (look === 'far' ? v.minPx / ppu : S) * sc;
+      const iconY = look === 'beam' ? bottom + iconSize / 2 : p.ground + 0.15 + iconSize / 2;
+      vz.icon.setEnabled(showIcon);
+      vz.icon.position.set(p.x, iconY, p.z);
+      vz.icon.scaling.setAll(iconSize);
+      // Beam (P2) and stalk (P3) run from the ground (or the unit's top) up to the floating part
+      const rise = Math.max(0.01, bottom - p.ground);
+      vz.beam.setEnabled(look === 'beam');
+      vz.beam.position.set(p.x, p.ground + rise / 2, p.z);
+      vz.beam.scaling.set(v.beamWidth, rise, 1);
+      vz.stalk.setEnabled(look === 'stalk');
+      vz.stalk.position.set(p.x, p.ground + rise / 2, p.z);
+      vz.stalk.scaling.set(0.025, rise, 0.025);
+      // Ground circle: cell anchors on a known cell only, in the looks that have one
+      vz.circle.setEnabled(v.circleStyle !== 'none' && p.circle && !p.unit && (look === 'spin' || look === 'stalk' || look === 'beam'));
+      vz.circle.position.set(p.x, p.ground + 0.005, p.z);
+      vz.circleMat.setFloat('alpha', v.circleA * a);
+      vz.circleMat.setFloat('radius', v.circleR);
+      vz.circleMat.setFloat('ring', v.circleStyle === 'ring' ? 1 : 0);
+      // P1 glyph: handed to the terrain shader (cell anchors on a known cell)
+      if (look === 'glyph' && !p.unit && p.circle && GLYPH.n < GMAX) {
+        const o = GLYPH.n * 4, c = FAC[vz.fac], o2 = (GMAX + GLYPH.n) * 4;
+        GLYPH.arr[o] = p.x; GLYPH.arr[o + 1] = p.z; GLYPH.arr[o + 2] = KINDS.indexOf(vz.kind); GLYPH.arr[o + 3] = op * sc;
+        GLYPH.arr[o2] = c.r; GLYPH.arr[o2 + 1] = c.g; GLYPH.arr[o2 + 2] = c.b; GLYPH.arr[o2 + 3] = 1;
+        GLYPH.n++;
+      }
+      // Pulse when it appears: one expanding ring, 700 ms
+      const pe = vz.state === 'live' ? (now - vz.t0) / 700 : 1;
+      vz.pulse.setEnabled(v.pulse === 'on' && pe < 1 && !p.unit);
+      if (pe < 1) {
+        vz.pulse.position.set(p.x, p.ground + 0.006, p.z);
+        vz.pulseMat.setFloat('radius', 0.15 + 0.6 * (1 - (1 - pe) * (1 - pe)));
+        vz.pulseMat.setFloat('alpha', 0.9 * (1 - pe));
+        vz.pulseMat.setFloat('ring', 1);
+      }
+      // The spin node carries the 3D symbol, the spinning number and the dots
+      const cs = look === 'far' ? iconSize : S * sc;
+      const countY = show3d ? bottom + cs * (coinOn ? cc.top + 0.25 : 1.3) : showIcon ? iconY + iconSize / 2 + cs * 0.3 : p.ground + 0.45;
+      // The hover height (or the gap above a unit) is measured to the coin's lowest point, not the symbol's
+      vz.spin.position.y = show3d ? bottom - (coinOn ? cc.bot * cs : 0) : countY - cs * 1.3;
+      vz.spin.rotation.y = vz.ang;              // positive Y rotation = clockwise seen from above
+      vz.spin.scaling.setAll(cs);
+      // Assigned count (the view's derived count, never the quota), always or only on hover
+      const n = f ? units.filter(u => u.flag === f.id).length : 0;
+      const showCount = vz.state !== 'ghost' && (v.details === 'always' || vz.flagId === hoverId);
+      vz.tex.setCount(n);
+      vz.tmat.alpha = a;
+      vz.face.setEnabled(showCount && v.countMode === 'face');
+      vz.face.position.y = countY;
+      vz.face.scaling.setAll(cs);
+      vz.spinA.position.y = vz.spinB.position.y = coinOn ? cc.top + 0.25 : 1.3;
+      vz.spinA.setEnabled(showCount && v.countMode === 'spin');
+      vz.spinB.setEnabled(showCount && v.countMode === 'spin');
+      const nd = showCount && v.countMode === 'dots' ? Math.min(n, 16) : 0;
+      while (vz.dots.length < nd) {
+        const d = BABYLON.MeshBuilder.CreateSphere('dot' + vz.key + vz.dots.length, { diameter: 0.12, segments: 6 }, scene);
+        d.parent = vz.spin; d.material = vz.mat; d.isPickable = false; vz.dots.push(d);
+      }
+      vz.dots.forEach((d, j) => {
+        d.setEnabled(j < nd);
+        const ang = j / Math.max(1, nd) * 2 * Math.PI;
+        d.position.set(Math.cos(ang) * 0.62, 0.5, Math.sin(ang) * 0.62);
+      });
+    }
+    GLYPH.tex.update(GLYPH.arr);
+    LIGHT.tex.update(LIGHT.arr);
+    return S;
+  }
+
+  // ---- Param hooks
+  // Another symbol for a kind: swap it on every visual of that kind
+  KINDS.forEach(kind => {
+    onParam['sym_' + kind] = () => {
+      visuals.forEach(vz => {
+        if (vz.kind !== kind) return;
+        glow.removeIncludedOnlyMesh(vz.symbol); vz.symbol.dispose();
+        vz.symbol = symFor(kind).clone('symbol' + vz.key); vz.symbol.parent = vz.spin; vz.symbol.material = vz.mat;
+        vz.symbol.setEnabled(true); vz.symbol.isPickable = false;
+        glow.addIncludedOnlyMesh(vz.symbol);
+        vz.flat.diffuseTexture = iconFor(kind); vz.decalMat.diffuseTexture = iconFor(kind);
+      });
+    };
+  });
+  onParam.view = () => {
+    FOG.on = v.view === 'obs' ? 0 : 1;
+    if (v.view === 'obs') for (let id = 0; id < NCX * NCZ; id++) dirty.add(id);
+    else chunks.forEach((c, id) => { if (c) dirty.add(id); });
+    rebuildDirty();
+  };
+
+  // ---- Buttons
+  const kindSel = document.getElementById('kind');
+  document.getElementById('placeCell').addEventListener('click', () => sendInput(kindSel.value, { cell: centreCell() }));
+  document.getElementById('placeUnit').addEventListener('click', () => {
+    let best = -1, bd = Infinity;
+    units.forEach((u, i) => { if (u.fac !== 1) return; const d = (u.x - cam.target.x) ** 2 + (u.z - cam.target.z) ** 2; if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) sendInput(kindSel.value, { unit: best });
+  });
+  document.getElementById('remove').addEventListener('click', () => { const f = nearestFlag(); if (f) killFlag(f); });
+  const pauseBtn = document.getElementById('pause');
+  pauseBtn.addEventListener('click', () => { paused = !paused; pauseBtn.setAttribute('aria-pressed', paused); scheduleTicks(); });
+  document.getElementById('exploreAll').addEventListener('click', exploreAll);
+  function exploreAll() {
+    const dimB = dimByte();
+    for (let i = 0; i < W * D; i++) if (!mem[i]) { mem[i] = height[i] ? 2 : 1; kNew[i] = dimB; kPrev[i] = dimB; }
+    for (let id = 0; id < NCX * NCZ; id++) dirty.add(id);
+    rebuildDirty();
+    fogVer++;
+  }
+  const dump = document.getElementById('dump');
+  document.getElementById('copy').addEventListener('click', () => {
+    const text = JSON.stringify({ ...v, mapSize: N }, null, 1);
+    dump.value = text;
+    navigator.clipboard.writeText(text).then(() => {
+      dump.hidden = true;
+      const btn = document.getElementById('copy'); btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy values', 1200);
+    }).catch(() => { dump.hidden = false; dump.select(); });
+  });
+
+  // ---- Input: pan, zoom, Q/E facing
+  const keys = new Set();
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let tween = null;
+  function rotate(dir) {
+    const to = (tween ? tween.to : cam.alpha) + dir * Math.PI / 2;
+    tween = { from: cam.alpha, to, t0: performance.now(), dur: reduce ? 1 : 350 };
+  }
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    if (e.repeat && (e.code === 'KeyQ' || e.code === 'KeyE')) return;
+    if (e.code === 'KeyQ') rotate(-1);
+    else if (e.code === 'KeyE') rotate(1);
+    else keys.add(e.code);
+  });
+  window.addEventListener('keyup', e => keys.delete(e.code));
+  window.addEventListener('blur', () => keys.clear());
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    cellsVisible = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, cellsVisible * Math.exp(e.deltaY * 0.001)));
+    frame();
+  }, { passive: false });
+
+  // ---- Per frame
+  function groundRect(margin) {
+    const f = cam.getDirection(BABYLON.Axis.Z), r = cam.getDirection(BABYLON.Axis.X), u = cam.getDirection(BABYLON.Axis.Y);
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const sx of [cam.orthoLeft, cam.orthoRight]) for (const sy of [cam.orthoBottom, cam.orthoTop]) for (const y of [0, v.blockH]) {
+      const px = cam.target.x + r.x * sx + u.x * sy, py = cam.target.y + r.y * sx + u.y * sy, pz = cam.target.z + r.z * sx + u.z * sy;
+      const s = (y - py) / f.y;
+      const gx = px + f.x * s, gz = pz + f.z * s;
+      x0 = Math.min(x0, gx); x1 = Math.max(x1, gx); z0 = Math.min(z0, gz); z1 = Math.max(z1, gz);
+    }
+    return { x0: x0 - margin, x1: x1 + margin, z0: z0 - margin, z1: z1 + margin };
+  }
+  const UP = new BABYLON.Vector3(0, 1, 0);
+  function fitShadow(rect, top) {
+    const f = sun.direction.normalizeToNew();
+    const r = BABYLON.Vector3.Cross(UP, f).normalize();
+    const u = BABYLON.Vector3.Cross(f, r);
+    let mnR = Infinity, mxR = -Infinity, mnU = Infinity, mxU = -Infinity, mnF = Infinity, mxF = -Infinity;
+    const p = new BABYLON.Vector3();
+    for (const x of [rect.x0, rect.x1]) for (const y of [0, top]) for (const z of [rect.z0, rect.z1]) {
+      p.set(x, y, z);
+      const a = BABYLON.Vector3.Dot(p, r), b = BABYLON.Vector3.Dot(p, u), c = BABYLON.Vector3.Dot(p, f);
+      mnR = Math.min(mnR, a); mxR = Math.max(mxR, a); mnU = Math.min(mnU, b); mxU = Math.max(mxU, b); mnF = Math.min(mnF, c); mxF = Math.max(mxF, c);
+    }
+    const size = Math.ceil(Math.max(mxR - mnR, mxU - mnU) / 4) * 4;
+    const texel = size / SHADOW_RES;
+    const cR = Math.round((mnR + mxR) / 2 / texel) * texel, cU = Math.round((mnU + mxU) / 2 / texel) * texel;
+    const back = mnF - 5;
+    sun.position = r.scale(cR).add(u.scale(cU)).add(f.scale(back));
+    sun.orthoLeft = -size / 2; sun.orthoRight = size / 2; sun.orthoBottom = -size / 2; sun.orthoTop = size / 2;
+    sun.shadowMinZ = 0.5; sun.shadowMaxZ = mxF - back + 5;
+    sun.forceProjectionMatrixCompute();
+  }
+
+  const statsEl = document.getElementById('stats');
+  let statsAt = 0, lastFrame = performance.now();
+  const KIND_NAME = { attack: 'Attack', guard: 'Guard', persuade: 'Persuade', explore: 'Explore' };
+  scene.onBeforeRenderObservable.add(() => {
+    const now = performance.now(), dt = Math.min(0.1, (now - lastFrame) / 1000);
+    lastFrame = now;
+    if (tween) {
+      const k = Math.min(1, (now - tween.t0) / tween.dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      cam.alpha = tween.from + (tween.to - tween.from) * e;
+      if (k >= 1) tween = null;
+    }
+    if (!tween && keys.size) {
+      const sp = cellsVisible * 0.8 * dt;
+      const fwd = cam.getDirection(BABYLON.Axis.Z); fwd.y = 0; fwd.normalize();
+      const right = cam.getDirection(BABYLON.Axis.X); right.y = 0; right.normalize();
+      let mx = 0, mz = 0;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) mz += 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) mz -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
+      cam.target.x = Math.max(0, Math.min(W, cam.target.x + (fwd.x * mz + right.x * mx) * sp));
+      cam.target.z = Math.max(0, Math.min(D, cam.target.z + (fwd.z * mz + right.z * mx) * sp));
+    }
+    interpT = paused ? 1 : Math.min(1, (now - lastTick) / (1000 / v.tickRate));
+    FOG.t = fogS(now);
+    // Units: other factions only where the violet faction sees them, unless Observer view
+    units.forEach(u => {
+      const x = u.px + (u.x - u.px) * interpT, z = u.pz + (u.z - u.pz) * interpT;
+      const seen = v.view === 'obs' || u.fac === 1 || vis[Math.floor(z) * W + Math.floor(x)] === 1;
+      [u.solid, u.empty].forEach(m => { m.setEnabled(seen); m.position.set(x, 0, z); m.rotation.y = -u.heading; });
+    });
+    const S = updateVisuals(now, dt);
+
+    const rect = groundRect(2);
+    const cx0 = Math.max(0, Math.floor(rect.x0 / CH)), cx1 = Math.min(NCX - 1, Math.floor(rect.x1 / CH));
+    const cz0 = Math.max(0, Math.floor(rect.z0 / CH)), cz1 = Math.min(NCZ - 1, Math.floor(rect.z1 / CH));
+    const casters = units.filter(u => u.solid.isEnabled()).map(u => u.solid);
+    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+      const c = chunks[cz * NCX + cx];
+      if (!c) continue;
+      if (c.fogVer !== fogVer) uploadFog(c);
+      if (c.block && c.block.isEnabled()) casters.push(c.block);
+    }
+    shadows.getShadowMap().renderList = casters;
+
+    const el = SUN_ELEV * Math.PI / 180, az = SUN_AZ * Math.PI / 180 + (cam.alpha - ALPHA0);
+    const hx = Math.cos(az), hz = Math.sin(az);
+    sun.direction.set(hx * Math.cos(el), -Math.sin(el), hz * Math.cos(el));
+    const top = Math.max(v.blockH, v.blockH + v.hover + S * 1.6) + 1;
+    fitShadow(groundRect(1.5 * top + 1), top);
+    shadows.darkness = 1 - v.shadowStr;
+
+    const view = cam.position.subtract(cam.target).normalize();
+    const right = BABYLON.Vector3.Cross(BABYLON.Axis.Y, view).normalize();
+    sideLight.direction.copyFrom(right).scaleInPlace(-1);
+    const lightDirW = new BABYLON.Vector3(-hx * 0.6, 1, -hz * 0.6).normalize();
+    unitMats.forEach(m => {
+      m.setVector3('lightDirW', lightDirW);
+      m.setVector3('viewDirW', view);
+      m.setVector3('screenRightW', right.scale(-1));
+    });
+
+    if (now - statsAt > 250) {
+      statsAt = now;
+      const lines = [...flags.values()].filter(f => v.view === 'obs' || f.fac === 1).map(f =>
+        `#${f.id} ${f.fac === 1 ? 'violet' : 'amber '} ${KIND_NAME[f.kind].padEnd(8)} ${f.unit !== null ? 'unit ' + f.unit : 'cell ' + f.cell.map(c => c - C).join(',')}  ${units.filter(u => u.flag === f.id).length} assigned`);
+      statsEl.textContent = `tick ${tickNo}, fps ${engine.getFps().toFixed(0)}, cells visible ${cellsVisible.toFixed(1)}, ` +
+        `pending inputs ${pending.length}\ncentre cell ${centreCell().map(c => c - C).join(',')} (relative to map centre)\n` + lines.join('\n');
+    }
+  });
+
+  tick();
+  scheduleTicks();
+  engine.runRenderLoop(() => scene.render());
+  window.addEventListener('resize', () => { engine.resize(); frame(); });
+
+  // Hooks for scripted checks (headless screenshots)
+  window.__flags = {
+    W, D, C, units, flags, visuals, v, inputs, cam, scene, KINDS,
+    tick, exploreAll, rotate, sendInput, killFlag,
+    pause() { paused = true; scheduleTicks(); },
+    setZoom(cv) { cellsVisible = cv; frame(); },
+    setTarget(x, z) { cam.target.x = x; cam.target.z = z; },
+    setPointer(x, y) { pointer.x = x; pointer.y = y; pointer.in = true; },
+    hover: () => hoverId,
+  };
+})();
+</script>

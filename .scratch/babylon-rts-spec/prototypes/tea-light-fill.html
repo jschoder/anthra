@@ -1,0 +1,855 @@
+<!--
+  Unit-look prototype for ticket 27 (fill rendering technique) and research 38 (minimalist dark-theme looks).
+  Documentation only, not engine code. Live copy: https://claude.ai/artifact/XEYcWFHU3WmsR6otzfWDBL
+
+  CHOSEN LOOK (2026-11-30, ticket 27 resolved): the "★ Chosen look" preset, which the page opens on.
+  Values as copied by the user:
+    shape cube, base preset r38a (A Night Motorway), style flat (Minimal), colour #9a86ec (Violet),
+    unitShadow true, lightFollowsCamera true,
+    fillLevel 0.407, jumpMin 0, jumpMax 0.2, jumpSpeed 0.4,
+    bodyBright 1, ambient 0.62, emptyTint 0, emptyBright 0.9, emptyOpacity 0.25, fillLine 0,
+    toneMode 2, leftTone 0.85, rightTone 0.6, sideBlend 0.5 (topTone 1, sideTone 0.7, sideHueShift 12, topThreshold 0.5 unused in mode 2),
+    rim off, halos off, contactShadow 0, outlineWidth 0,
+    sunElev 35, sunAz 195, shadowStr 0.45, shadowSoft 0.02,
+    floorTone 0.8, wallTone 1.2, wallSide 0.1, pool 0.
+  Glass/liquid values in the JSON were defaults and are not part of the choice.
+  Rendering technique: see issues/27-fill-rendering-technique.md (Answer).
+-->
+<title>Tea Light Fill</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<style>
+  /* Layout: full-bleed isometric viewport, one collapsible control panel bottom-left. Single dark look by choice (scene is dark). */
+  :root {
+    --void: #141518;
+    --panel: #1d1f23ee;
+    --field: #0e0f11;
+    --line: #34373d;
+    --fg: #e6e3dc;
+    --muted: #8e9198;
+    --accent: #e0352b;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  body { background: var(--void); color: var(--fg); font-family: var(--sans); overflow: hidden; }
+  #view { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+  .panel {
+    position: absolute;
+    left: calc(16px + env(safe-area-inset-left, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: min(300px, calc(100% - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    max-height: calc(100% - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 12px 16px;
+    backdrop-filter: blur(6px);
+  }
+  .panel summary { cursor: pointer; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; list-style: none; display: flex; justify-content: space-between; }
+  .panel summary::after { content: "–"; color: var(--muted); }
+  .panel:not([open]) summary::after { content: "+"; }
+  .body { display: grid; gap: 14px; padding-top: 12px; }
+  fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+  [hidden] { display: none !important; }
+  legend { font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--muted); padding: 0 0 6px; border-bottom: 1px solid var(--line); width: 100%; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; }
+  .row label { font-size: 12px; }
+  .row input[type=number] {
+    width: 76px; font: 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right;
+    color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px;
+  }
+  .row input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .preset { display: grid; gap: 4px; font-size: 12px; }
+  .preset select { font: 12px var(--sans); color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 4px; padding: 6px; }
+  .preset small { color: var(--muted); font-size: 11px; line-height: 1.4; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .check { font-size: 12px; display: flex; gap: 8px; align-items: center; }
+  .check input { accent-color: var(--accent); margin: 0; }
+  .seg { display: flex; gap: 6px; }
+  .seg button, .actions button {
+    flex: 1; font: 500 12px var(--sans); color: var(--fg);
+    background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 6px 0; cursor: pointer;
+  }
+  .seg button[aria-pressed=true] { border-color: var(--fg); background: #ffffff10; }
+  .actions { display: flex; gap: 6px; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #dump { width: 100%; min-height: 120px; font: 11px var(--mono); background: var(--field); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; }
+</style>
+
+<canvas id="view"></canvas>
+
+<details class="panel" id="panel" open>
+  <summary>Unit look</summary>
+  <div class="body">
+    <div class="seg" role="group" aria-label="Shape">
+      <button id="shapeBall" type="button" aria-pressed="true">Ball</button>
+      <button id="shapeCube" type="button" aria-pressed="false">Cube</button>
+      <button id="shapePyramid" type="button" aria-pressed="false">Pyramid</button>
+      <button id="shapeD20" type="button" aria-pressed="false">D20</button>
+    </div>
+    <label class="preset">Preset
+      <select id="preset"></select>
+      <small id="presetNote"></small>
+    </label>
+    <div class="pair">
+      <label class="preset">Style
+        <select id="style"><option value="flat">Minimal</option><option value="glass">Glass</option></select>
+      </label>
+      <label class="preset">Faction colour
+        <select id="color"></select>
+      </label>
+    </div>
+    <label class="check"><input type="checkbox" id="unitShadow"> Units cast shadows</label>
+    <label class="check"><input type="checkbox" id="lightFollow" checked> Light follows camera facing</label>
+    <div id="controls" class="body" style="padding:0"></div>
+    <div class="actions">
+      <button id="rotate" type="button">Rotate 90°</button>
+      <button id="copy" type="button">Copy values</button>
+      <button id="reset" type="button">Reset</button>
+    </div>
+    <textarea id="dump" readonly hidden aria-label="Current values"></textarea>
+  </div>
+</details>
+
+<script src="https://cdn.jsdelivr.net/npm/babylonjs@7.0.0/babylon.js"></script>
+<script>
+(function () {
+  // ---- Parameters (group, key, label, slider min, slider max, step, default). Typed values may exceed the slider range.
+  const PARAMS = [
+    ['Fill',   'fillLevel',  'Fill level',             0,    1,    0.001, 0.407],
+    ['Animation','jumpMin',  'Jump min Y',             0,    0.5,  0.005, 0],
+    ['Animation','jumpMax',  'Jump max Y',             0,    1,    0.005, 0.2],
+    ['Animation','jumpSpeed','Jump speed (jumps/s)',   0,    3,    0.01,  0.4],
+    ['Liquid', 'glowI',      'Glow intensity',         0,    3,    0.01,  1.4],
+    ['Liquid', 'lightH',     'Light height',           0,    1,    0.01,  0.25],
+    ['Liquid', 'falloff',    'Light falloff',          0,    10,   0.1,   2.0],
+    ['Liquid', 'rimDim',     'Liquid rim brightness',  0,    1,    0.01,  0.5],
+    ['Liquid', 'capBright',  'Surface brightness',     0,    2,    0.01,  1.15],
+    ['Liquid', 'line',       'Surface line',           0,    1.5,  0.01,  0.4],
+    ['Glass',  'wall',       'Wall thickness',         0,    0.2,  0.001, 0.07],
+    ['Glass',  'frost',      'Frost (blur behind)',    0,    1,    0.01,  0.25],
+    ['Glass',  'milk',       'Milkiness',              0,    1,    0.01,  0.35],
+    ['Glass',  'bleed',      'Liquid light in glass',  0,    1,    0.01,  0.4],
+    ['Glass',  'bleedReach', 'Light reach',            0.02, 1,    0.01,  0.2],
+    ['Glass',  'refractAmt', 'Refraction',             0,    2,    0.01,  0.6],
+    ['Glass',  'reflectAmt', 'Reflections',            0,    3,    0.01,  1.0],
+    ['Glass',  'edge',       'Edge thickness',         0,    1.5,  0.01,  0.6],
+    ['Minimal','bodyBright', 'Body brightness',        0,    2,    0.01,  1.0],
+    ['Minimal','ambient',    'Smooth mode: unlit side brightness', 0, 1, 0.01, 0.62],
+    ['Minimal','emptyTint',  'Empty part: faction tint',0,   1,    0.01,  0],
+    ['Minimal','emptyBright','Empty part: brightness', 0,    1.5,  0.01,  0.9],
+    ['Minimal','emptyOpacity','Empty part: opacity',   0,    1,    0.01,  0.25],
+    ['Minimal','fillLine',   'Fill line',              0,    1,    0.01,  0],
+    ['Faces',  'toneMode',   'Tone mode (0 smooth, 1 top/side, 2 left/right + light)', 0, 2, 1, 0],
+    ['Faces',  'topTone',    'Top tone (mode 1)',      0.5,  1.5,  0.01,  1.0],
+    ['Faces',  'sideTone',   'Side tone (mode 1)',     0.3,  1,    0.01,  0.7],
+    ['Faces',  'sideHueShift','Side hue shift °',      -30,  30,   1,     0],
+    ['Faces',  'topThreshold','Top threshold (mode 1, normal Y)', 0.1, 0.9, 0.01, 0.5],
+    ['Faces',  'leftTone',   'Left tone (mode 2)',     0.3,  1,    0.01,  0.85],
+    ['Faces',  'rightTone',  'Right tone (mode 2)',    0.3,  1,    0.01,  0.6],
+    ['Faces',  'sideBlend',  'Left/right blend width (mode 2, 0 = hard)', 0, 1, 0.01, 0.5],
+    ['Rim',    'rimStrength','Rim strength',           0,    1.5,  0.01,  0],
+    ['Rim',    'rimPower',   'Rim power',              1,    6,    0.1,   3],
+    ['Rim',    'rimLighten', 'Rim lighten',            0,    1,    0.01,  0.5],
+    ['Rim',    'rimByFill',  'Rim × fill',             0,    1,    0.01,  0],
+    ['Halo',   'halo',       'Glow-layer halo',        0,    3,    0.01,  0],
+    ['Halo',   'haloSize',   'Glow-layer size',        4,    128,  1,     48],
+    ['Halo',   'haloAdd',    'Sprite halo',            0,    1.5,  0.01,  0],
+    ['Halo',   'haloRadius', 'Sprite halo radius',     1.2,  4,    0.01,  2],
+    ['Halo',   'haloFalloff','Sprite halo falloff',    1,    8,    0.1,   3],
+    ['Halo',   'haloByFill', 'Sprite halo × fill',     0,    1,    0.01,  1],
+    ['Ground', 'contactShadow','Contact shadow',       0,    0.6,  0.01,  0],
+    ['Ground', 'contactRadius','Contact radius',       0.8,  1.6,  0.01,  1.1],
+    ['Outline','outlineWidth','Outline width (0 = off)',0,   0.1,  0.001, 0],
+    ['Light',  'sunElev',    'Sun elevation °',        10,   85,   1,     57],
+    ['Light',  'sunAz',      'Sun direction °',        0,    360,  1,     122],
+    ['Light',  'shadowStr',  'Shadow strength',        0,    1,    0.01,  0.65],
+    ['Light',  'shadowSoft', 'Shadow softness (PCSS light size)', 0, 0.3, 0.005, 0],
+    ['Terrain','floorTone',  'Lower layer (floor) brightness', 0.2, 2.5, 0.01, 0.8],
+    ['Terrain','wallTone',   'Upper layer (blocked) brightness', 0.2, 2.5, 0.01, 1.2],
+    ['Terrain','wallSide',   'Wall side light (+ left faces, − right faces)', -1, 1, 0.01, 0.1],
+    ['Terrain','pool',       'Light on floor',         0,    2,    0.01,  0.5],
+  ];
+  // Kept when switching presets (preview/scene settings, not part of a look); Reset restores them too.
+  const KEEP = ['fillLevel', 'jumpMin', 'jumpMax', 'jumpSpeed', 'emptyOpacity', 'floorTone', 'wallTone', 'wallSide'];
+  const GROUP_STYLE = { Liquid: 'glass', Glass: 'glass', Minimal: 'flat', Faces: 'flat', Rim: 'flat', Halo: 'flat', Ground: 'flat', Outline: 'flat' };
+  const groupSets = [];
+  const v = {}, inputs = {};
+  const controls = document.getElementById('controls');
+  let fs = null, group = null;
+  PARAMS.forEach(([g, key, label, min, max, step, def]) => {
+    if (g !== group) {
+      group = g; fs = document.createElement('fieldset');
+      const lg = document.createElement('legend'); lg.textContent = g; fs.appendChild(lg);
+      controls.appendChild(fs);
+      groupSets.push([fs, GROUP_STYLE[g]]);
+    }
+    const row = document.createElement('div'); row.className = 'row';
+    const id = 'p_' + key;
+    row.innerHTML = `<label for="${id}_n">${label}</label>
+      <input id="${id}_n" type="number" step="any" value="${def}" inputmode="decimal">
+      <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${def}" aria-label="${label}">`;
+    fs.appendChild(row);
+    const range = row.querySelector('input[type=range]'), num = row.querySelector('input[type=number]');
+    const set = (x, from) => {
+      if (!Number.isFinite(x)) return;
+      v[key] = x;
+      if (from !== range) range.value = x;
+      if (from !== num) num.value = +x.toFixed(6);
+    };
+    range.addEventListener('input', () => set(Number(range.value), range));
+    num.addEventListener('input', () => { if (num.value !== '') set(Number(num.value), num); });
+    num.addEventListener('change', () => { if (num.value === '') num.value = v[key]; });
+    set(def);
+    inputs[key] = { set, def };
+  });
+
+  // ---- Presets: [group, name, note, style, unit shadow, overrides, options]. Unlisted keys = defaults; KEEP keys untouched.
+  // Sun direction 270° = shadows fall to screen down-right (kept for every facing while "Light follows camera" is on).
+  // Research 38 looks: issues/38-research-findings.md §10 (defaults are its starting points, details mostly inferred from screenshots).
+  const NIGHT_MOTORWAY = { toneMode: 1, topTone: 1.0, sideTone: 0.7, sideHueShift: 12, topThreshold: 0.5,
+    sunElev: 35, sunAz: 270, shadowStr: 0.45, shadowSoft: 0, pool: 0 };
+  const PRESETS = {
+    chosen: ['Chosen', '★ Chosen look (2026-11-30)', 'The look picked during ticket 27: preset A as a base, tone mode 2 (lighter left side, darker right side, top shaded by the light), see-through empty part, sun from the top-right at 35°, crisp shadows. Violet + cube shown by default.', 'flat', true,
+      { toneMode: 2, sideHueShift: 12, leftTone: 0.85, rightTone: 0.6, sideBlend: 0.5, ambient: 0.62, bodyBright: 1, emptyTint: 0, emptyBright: 0.9,
+        sunElev: 35, sunAz: 195, shadowStr: 0.45, shadowSoft: 0.02, pool: 0 }],
+    r38a: ['Research 38', 'A · Night Motorway', 'Mini Motorways night mode: bright top, darker hue-shifted sides, long crisp shadow toward bottom-right. No glow, no outline.', 'flat', true,
+      NIGHT_MOTORWAY],
+    r38b: ['Research 38', 'B · Rymd Facets', 'rymdkapsel-style: lighter left side, darker right side, top shaded by the light. The left/right change is gradual (blend width), so flat sides stay two-tone while curved shapes get a smooth shift. Contact shadow only.', 'flat', false,
+      { toneMode: 2, leftTone: 0.85, rightTone: 0.6, sideBlend: 0.5, ambient: 0.7, contactShadow: 0.3, contactRadius: 1.1, pool: 0 }],
+    r38c: ['Research 38', 'C · Outhold Glow', 'Outhold: saturated near-unlit body, one darker side band, faint faction-colour halo, long shadow that softens away from the unit.', 'flat', true,
+      { toneMode: 1, bodyBright: 1.1, sideTone: 0.6, sideHueShift: 8, halo: 0.6, haloSize: 64, sunElev: 30, sunAz: 270, shadowStr: 0.35, shadowSoft: 0.12, pool: 0 }],
+    r38d: ['Research 38', 'D · Metro Outline', 'Mini Metro: unlit, thin milky outline, near-dark empty part, so a unit reads as a hollow vessel filling with colour.', 'flat', false,
+      { toneMode: 0, ambient: 1, emptyBright: 0.18, emptyTint: 0, outlineWidth: 0.04, pool: 0 }],
+    r38e: ['Research 38', 'E · Swarm Halo', 'Auralux / Eufloria: emissive body in a soft additive halo of its faction colour that scales with fill. No shadow.', 'flat', false,
+      { toneMode: 0, ambient: 1, bodyBright: 1.2, haloAdd: 0.5, haloRadius: 2, haloFalloff: 3, haloByFill: 1, pool: 0 }],
+    r38f: ['Research 38', 'F · Rim State', 'Osmos: softly lit body with a Fresnel rim that lifts it off the dark floor. Works on spheres; a cube gets an even tint.', 'flat', false,
+      { toneMode: 0, ambient: 0.75, rimStrength: 0.6, rimPower: 3, rimLighten: 0.5, rimByFill: 0, contactShadow: 0.25, pool: 0 }],
+    r38g: ['Research 38', 'G · Headlight', 'Mini Motorways Night Lights: Night Motorway plus a faint light wedge on the ground ahead of the unit (front = +X), so heading reads.', 'flat', true,
+      NIGHT_MOTORWAY, { headlight: true }],
+    softglow: ['Minimal', 'Soft glow (my pick)', 'Flat bright body with a white empty part and a hint of halo. Clearest fill reading, and the halo keeps units popping on the dark map.', 'flat', false,
+      { bodyBright: 1.05, ambient: 0.62, emptyTint: 0, emptyBright: 0.9, halo: 0.5, haloSize: 40, pool: 0.15 }],
+    motorway: ['Minimal', 'Motorway', 'Mini Motorways dark mode: matte blocks with a lighter top and darker sides, no glow.', 'flat', false,
+      { bodyBright: 1.0, ambient: 0.6, emptyTint: 0, emptyBright: 0.88, halo: 0, pool: 0 }],
+    outhold: ['Minimal', 'Outhold', 'Nearly unlit bright colour, and a clear halo. Empty part is a dark tint of the faction colour.', 'flat', false,
+      { bodyBright: 1.1, ambient: 0.82, emptyTint: 0.45, emptyBright: 0.35, halo: 0.9, haloSize: 56, pool: 0.3 }],
+    ghost: ['Minimal', 'Ghost', 'No shading: a flat silhouette whose empty part is a faint version of the faction colour. The most reduced option.', 'flat', false,
+      { bodyBright: 1.0, ambient: 0.92, emptyTint: 1, emptyBright: 0.22, halo: 0.35, haloSize: 32, pool: 0 }],
+    neon: ['Minimal', 'Neon', 'Overdriven colour with a big halo. The empty part is nearly black, so the fill reads like a charge meter.', 'flat', false,
+      { bodyBright: 1.5, ambient: 0.9, emptyTint: 1, emptyBright: 0.12, halo: 1.6, haloSize: 72, pool: 0.8 }],
+    lantern: ['Glass', 'Lantern', 'Frosted glass lit from inside. Light spreads through the whole shell, so it reads at small size and even at low fill.', 'glass', false,
+      { glowI: 1.8, lightH: 0.3, falloff: 3, rimDim: 0.35, capBright: 1.3, line: 0.25, wall: 0.06, frost: 0.6, milk: 0.55, bleed: 0.75, bleedReach: 0.35, refractAmt: 0.4, reflectAmt: 0.8, edge: 0.4, pool: 0.9 }],
+    clear: ['Glass', 'Clear glass', 'Like the blue-liquid glass reference: sharp refraction, strong reflections, the liquid does the glowing.', 'glass', false,
+      { glowI: 1.6, lightH: 0.25, falloff: 2, rimDim: 0.55, capBright: 1.4, line: 0.6, wall: 0.05, frost: 0, milk: 0.08, bleed: 0.15, bleedReach: 0.1, refractAmt: 1.0, reflectAmt: 1.6, edge: 0.8, pool: 0.6 }],
+    crystal: ['Glass', 'Crystal', 'Thick, lightly frosted glass with heavy edges and bright highlights. Reads as a cut gem.', 'glass', false,
+      { glowI: 1.3, lightH: 0.25, falloff: 2.5, rimDim: 0.45, capBright: 1.2, line: 0.4, wall: 0.14, frost: 0.3, milk: 0.2, bleed: 0.3, bleedReach: 0.2, refractAmt: 1.4, reflectAmt: 2.2, edge: 1.1, pool: 0.5 }],
+    ember: ['Glass', 'Ember core', 'A hot point of light low in the liquid, with dark rims around it. Moody, with a strong light pool on the floor.', 'glass', false,
+      { glowI: 2.6, lightH: 0.15, falloff: 8, rimDim: 0.15, capBright: 1.6, line: 0.3, wall: 0.07, frost: 0.45, milk: 0.4, bleed: 0.5, bleedReach: 0.15, refractAmt: 0.5, reflectAmt: 0.9, edge: 0.6, pool: 1.4 }],
+    opal: ['Glass', 'Soft opal', 'Very milky and soft, with almost no reflections. Closest to the original tea-light idea.', 'glass', false,
+      { glowI: 1.3, lightH: 0.35, falloff: 1.5, rimDim: 0.6, capBright: 1.1, line: 0.15, wall: 0.08, frost: 0.9, milk: 0.9, bleed: 1.0, bleedReach: 0.6, refractAmt: 0.2, reflectAmt: 0.4, edge: 0.2, pool: 0.7 }],
+    v5: ['Glass', 'v5 defaults', 'The previous starting values.', 'glass', false, {}],
+  };
+  const presetSel = document.getElementById('preset'), presetNote = document.getElementById('presetNote');
+  const styleSel = document.getElementById('style'), colorSel = document.getElementById('color'), shadowChk = document.getElementById('unitShadow');
+  const optgroups = {};
+  Object.entries(PRESETS).forEach(([id, [g, name]]) => {
+    if (!optgroups[g]) { optgroups[g] = document.createElement('optgroup'); optgroups[g].label = g; presetSel.appendChild(optgroups[g]); }
+    optgroups[g].appendChild(new Option(name, id));
+  });
+  // One colour per faction; the map stays colourless.
+  const COLORS = [['Red', '#e0352b'], ['Pink', '#ef5f98'], ['Coral', '#f2785c'], ['Amber', '#f4b63f'],
+                  ['Mint', '#3fe0b5'], ['Sky', '#5cc4ee'], ['Violet', '#9a86ec'], ['White', '#ece9e2'], ['Neutral (near-white)', '#f3f2ef']];
+  COLORS.forEach(([n, hex]) => colorSel.add(new Option(n, hex)));
+  const followChk = document.getElementById('lightFollow');
+  let applyStyle = () => {}, applyShadow = () => {};
+  function applyPreset(id) {
+    const [, , note, style, shadow, vals] = PRESETS[id];
+    presetSel.value = id; presetNote.textContent = note;
+    Object.entries(inputs).forEach(([k, { set, def }]) => { if (!KEEP.includes(k)) set(k in vals ? vals[k] : def); });
+    styleSel.value = style; shadowChk.checked = shadow;
+    applyStyle(); applyShadow();
+  }
+  presetSel.addEventListener('change', () => applyPreset(presetSel.value));
+
+  const canvas = document.getElementById('view');
+  const engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+  const scene = new BABYLON.Scene(engine);
+  scene.clearColor = BABYLON.Color4.FromHexString('#141518ff');
+
+  // ---- Grid (1 cell = 1 world unit). '#' = Blocking cell. row = j (Z), col = i (X)
+  const MAP = [
+    '..........',
+    '..........',
+    '..........',
+    '......##..',
+    '......##..',
+    '..........',
+    '..........',
+    '.....#####',
+    '.....#####',
+    '.....#####',
+  ];
+  const W = MAP[0].length, D = MAP.length, WALL_H = 1.0;
+
+  // ---- Camera: orthographic, isometric tilt, Facing 0
+  const ALPHA0 = -3 * Math.PI / 4;
+  const cam = new BABYLON.ArcRotateCamera('cam', ALPHA0, Math.acos(1 / Math.sqrt(3)), 40, new BABYLON.Vector3(5, 0, 5), scene);
+  cam.mode = BABYLON.Camera.ORTHOGRAPHIC_CAMERA;
+  cam.minZ = 0.1; cam.maxZ = 200;
+  const CELLS_VISIBLE = 9;
+  function frame() {
+    const half = CELLS_VISIBLE / 2;
+    const aspect = engine.getRenderHeight() / Math.max(1, engine.getRenderWidth());
+    cam.orthoLeft = -half; cam.orthoRight = half;
+    cam.orthoTop = half * aspect; cam.orthoBottom = -half * aspect;
+  }
+  frame();
+
+  // ---- Terrain
+  const hemi = new BABYLON.HemisphericLight('hemi', new BABYLON.Vector3(0, 1, 0), scene);
+  hemi.intensity = 0.42;
+  hemi.diffuse = BABYLON.Color3.FromHexString('#c9ccd4');
+  hemi.groundColor = BABYLON.Color3.FromHexString('#1a1b1f');
+  hemi.specular = BABYLON.Color3.Black();
+  const sun = new BABYLON.DirectionalLight('sun', new BABYLON.Vector3(-0.35, -1, 0.55), scene);
+  sun.position = new BABYLON.Vector3(12, 20, -6);
+  sun.intensity = 0.55;
+  sun.specular = BABYLON.Color3.Black();
+  // Horizontal, camera-relative side light: separates the two visible wall faces (like unit tone mode 2).
+  // Floor and wall tops face up, so a horizontal light leaves them unchanged. Unit shaders ignore scene lights.
+  const sideLight = new BABYLON.DirectionalLight('wallSide', new BABYLON.Vector3(1, 0, 0), scene);
+  sideLight.specular = BABYLON.Color3.Black();
+  sideLight.diffuse = BABYLON.Color3.FromHexString('#c9ccd4');
+
+  const FLOOR_COLOR = BABYLON.Color3.FromHexString('#3a3d42'), WALL_COLOR = BABYLON.Color3.FromHexString('#43464c');
+  const matte = new BABYLON.StandardMaterial('anthracite', scene);
+  matte.diffuseColor = FLOOR_COLOR.clone();
+  matte.specularColor = BABYLON.Color3.Black();
+  const matteTop = new BABYLON.StandardMaterial('anthraciteTop', scene);
+  matteTop.diffuseColor = WALL_COLOR.clone();
+  matteTop.specularColor = BABYLON.Color3.Black();
+
+  const floor = BABYLON.MeshBuilder.CreateGround('floor', { width: W, height: D }, scene);
+  floor.position.set(W / 2, 0, D / 2);
+  floor.material = matte;
+  floor.receiveShadows = true;
+  const blocks = [];
+  for (let j = 0; j < D; j++) for (let i = 0; i < W; i++) {
+    if (MAP[j][i] !== '#') continue;
+    const b = BABYLON.MeshBuilder.CreateBox('b', { width: 1, depth: 1, height: WALL_H }, scene);
+    b.position.set(i + 0.5, WALL_H / 2, j + 0.5);
+    blocks.push(b);
+  }
+  const walls = BABYLON.Mesh.MergeMeshes(blocks, true, true);
+  walls.material = matteTop;
+  walls.receiveShadows = true;
+  const shadows = new BABYLON.ShadowGenerator(2048, sun);
+  shadows.usePercentageCloserFiltering = true;
+  shadows.filteringQuality = BABYLON.ShadowGenerator.QUALITY_HIGH;
+  shadows.darkness = 0.35;
+  shadows.addShadowCaster(walls); // unit casters toggled by "Units cast shadows"
+  sun.autoCalcShadowZBounds = true;
+
+  // ---- Shaders
+  BABYLON.Effect.ShadersStore['unitVertexShader'] = `
+    precision highp float;
+    attribute vec3 position;
+    attribute vec3 normal;
+    uniform mat4 world;
+    uniform mat4 worldViewProjection;
+    varying vec3 vLocal;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;
+    void main() {
+      vLocal = position;
+      vWorld = (world * vec4(position, 1.0)).xyz;
+      vNormalW = normalize(mat3(world) * normal);
+      gl_Position = worldViewProjection * vec4(position, 1.0);
+    }`;
+  const VARY = `
+    varying vec3 vLocal;
+    varying vec3 vWorld;
+    varying vec3 vNormalW;`;
+  // camera-relative studio environment: dark room, one softbox upper-left, one strip right
+  const ENV = `
+    uniform vec3 viewDirW, camRight, camUp;
+    float box(vec2 p, vec2 c, vec2 hs, float soft) {
+      vec2 d = abs(p - c) - hs;
+      return 1.0 - smoothstep(-soft, soft, max(d.x, d.y));
+    }
+    vec3 env(vec3 r) {
+      vec3 rv = vec3(dot(r, camRight), dot(r, camUp), dot(r, viewDirW));
+      vec3 c = vec3(0.02 + 0.04 * clamp(rv.y * 0.5 + 0.5, 0.0, 1.0));
+      if (rv.z > 0.05) {
+        vec2 p = rv.xy / rv.z;
+        c += vec3(1.0, 0.98, 0.95) * 6.0 * box(p, vec2(-0.55, 0.75), vec2(0.35, 0.22), 0.06);
+        c += vec3(0.85, 0.9, 1.0) * 3.0 * box(p, vec2(0.95, 0.05), vec2(0.08, 0.55), 0.05);
+      }
+      return c;
+    }`;
+
+  // Liquid: same mesh, inset; cut at fill; back faces seen through the cut = flat liquid surface
+  BABYLON.Effect.ShadersStore['liquidFragmentShader'] = `
+    #extension GL_OES_standard_derivatives : enable
+    precision highp float;
+    uniform float fillLevel, meshHeight, glowI, lightH, falloff, rimDim, capBright, line, reflectAmt;
+    uniform float liqScale;
+    uniform vec3 liqOrigin, factionColor;
+    ${VARY}
+    ${ENV}
+    float innerLight(vec3 pLocal) {
+      float d = length(pLocal - vec3(0.0, lightH * meshHeight, 0.0)) / meshHeight;
+      return 1.0 / (1.0 + falloff * d * d);
+    }
+    void main() {
+      float h = vLocal.y / meshHeight;
+      if (fillLevel <= 0.0 || h > fillLevel) discard;
+      vec3 V = viewDirW;
+      vec3 N = normalize(vNormalW);
+      vec3 c;
+      if (dot(N, V) < 0.0) {
+        float planeY = liqOrigin.y + fillLevel * meshHeight * liqScale;
+        vec3 pW = vWorld + V * ((planeY - vWorld.y) / V.y);
+        vec3 pL = (pW - liqOrigin) / liqScale;
+        c = factionColor * glowI * capBright * innerLight(pL);
+        float F = 0.02 + 0.98 * pow(1.0 - V.y, 5.0);
+        c += env(reflect(-V, vec3(0.0, 1.0, 0.0))) * F * reflectAmt;
+      } else {
+        float ndv = clamp(dot(N, V), 0.0, 1.0);
+        c = factionColor * glowI * innerLight(vLocal) * mix(rimDim, 1.0, ndv);
+        if (fillLevel < 1.0) {
+          float w = fwidth(h);
+          float m = 1.0 - smoothstep(0.015, 0.015 + w * 1.5, fillLevel - h);
+          c += m * line * mix(factionColor, vec3(1.0), 0.5) * glowI;
+        }
+      }
+      gl_FragColor = vec4(c, 1.0);
+    }`;
+
+  // Glass: opaque composite of the pre-rendered scene behind it (refracted, frosted) + scatter + reflections
+  BABYLON.Effect.ShadersStore['glassFragmentShader'] = `
+    precision highp float;
+    uniform sampler2D behindTex;
+    uniform vec2 screenSize;
+    uniform float fillLevel, meshHeight, glowI, frost, milk, bleed, bleedReach, refractAmt, reflectAmt, edge;
+    uniform vec3 baseColor, factionColor;
+    ${VARY}
+    ${ENV}
+    void main() {
+      vec3 V = viewDirW;
+      vec3 N = normalize(vNormalW);
+      float ndv = clamp(dot(N, V), 0.0, 1.0);
+      vec2 uv = gl_FragCoord.xy / screenSize;
+      vec2 nv = vec2(dot(N, camRight), dot(N, camUp));
+      vec2 ruv = uv - nv * refractAmt * 0.03;
+      float aspect = screenSize.x / screenSize.y;
+      float rad = frost * 0.03;
+      vec3 behind = vec3(0.0);
+      for (int i = 0; i < 16; i++) {
+        float fi = float(i);
+        float r = sqrt((fi + 0.5) / 16.0) * rad;
+        float a = fi * 2.39996;
+        behind += texture2D(behindTex, ruv + vec2(cos(a), sin(a) * aspect) * r).rgb;
+      }
+      behind /= 16.0;
+      float h = vLocal.y / meshHeight;
+      float near = fillLevel <= 0.0 ? 0.0 : (h <= fillLevel ? 1.0 : bleed * exp(-(h - fillLevel) / bleedReach));
+      float e = pow(1.0 - ndv, 2.5) * edge;
+      vec3 trans = behind * vec3(0.97, 0.99, 1.0) * (1.0 - milk * 0.55) * (1.0 - e * 0.5);
+      vec3 scatter = milk * (baseColor * 0.10 + factionColor * glowI * 0.5 * near);
+      float F = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+      vec3 refl = env(reflect(-V, N)) * F * reflectAmt;
+      gl_FragColor = vec4(trans * (1.0 - F) + scatter + refl + baseColor * e * 0.06, 1.0);
+    }`;
+
+  // Minimal: flat colour, faction below fill / empty colour above, face-tone or key-light shading.
+  // pass 0 = opaque material, pass 1 = blended material for a see-through empty part.
+  BABYLON.Effect.ShadersStore['flatFragmentShader'] = `
+    #extension GL_OES_standard_derivatives : enable
+    precision highp float;
+    uniform float fillLevel, meshHeight, bodyBright, ambient, emptyTint, emptyBright, fillLine, emptyOpacity, pass;
+    uniform float toneMode, topTone, sideTone, sideHueShift, topThreshold, leftTone, rightTone, sideBlend;
+    uniform float rimStrength, rimPower, rimLighten, rimByFill;
+    uniform vec3 factionColor, emptyColor, lightDirW, viewDirW, screenRightW;
+    ${VARY}
+    // rotate hue about the grey axis (Rodrigues), positive = R->G->B
+    // NOTE: no semicolons in shader comments. Babylon's preprocessor splits on them and the rest becomes code.
+    vec3 hueRot(vec3 c, float a) {
+      vec3 k = vec3(0.57735);
+      float ca = cos(a);
+      return max(c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca), 0.0);
+    }
+    float step2(float edge, float x) { float fw = max(fwidth(x), 1e-4); return smoothstep(edge - fw, edge + fw, x); }
+    // Face tone + rim for normal N and unshaded colour base
+    vec3 shade(vec3 N, vec3 base) {
+      vec3 c;
+      if (toneMode < 0.5) {            // smooth key light
+        float d = max(dot(N, lightDirW), 0.0);
+        c = base * mix(ambient, 1.0, d);
+      } else if (toneMode < 1.5) {     // top / side, side hue-shifted (positive slider = toward magenta for red)
+        vec3 side = hueRot(base, -radians(sideHueShift)) * sideTone;
+        c = mix(side, base * topTone, step2(topThreshold, N.y));
+      } else {                         // left/right side tones (gradual across blend width) x key light
+        float sx = dot(N, screenRightW);
+        float t = sideBlend <= 0.0 ? step2(0.0, sx) : smoothstep(-sideBlend, sideBlend, sx);
+        float horiz = sqrt(max(1.0 - N.y * N.y, 0.0)); // upward faces get no side tone, the light shades them
+        float d = max(dot(N, lightDirW), 0.0);
+        c = base * mix(1.0, mix(leftTone, rightTone, t), horiz) * mix(ambient, 1.0, d);
+      }
+      float rim = pow(1.0 - clamp(dot(N, viewDirW), 0.0, 1.0), rimPower) * rimStrength * mix(1.0, fillLevel, rimByFill);
+      return c + mix(base, vec3(1.0), rimLighten) * rim;
+    }
+    void main() {
+      vec3 N = normalize(vNormalW);
+      float h = vLocal.y / meshHeight;
+      float w = fwidth(h);
+      // See-through empty part: pass 0 keeps only the filled part, and its inner back faces seen through
+      // the opening act as the flat fill surface. Pass 1 draws only the empty shell, blended.
+      bool isBack = dot(N, viewDirW) < 0.0;
+      bool filled = fillLevel > 0.0 && h <= fillLevel;
+      float alpha = 1.0;
+      float edgeT = 0.0;
+      float capT = 1.0;
+      if (pass > 0.5) {
+        if (filled) discard;
+        // Smoothed back edge: just above the fill line the shell's inner faces fade from the
+        // fill-surface colour into the shell
+        if (isBack && fillLevel > 0.0) capT = smoothstep(fillLevel, fillLevel + w * 1.5, h);
+        if (isBack) N = -N;
+        alpha = emptyOpacity;
+      } else if (emptyOpacity < 1.0) {
+        if (!filled) {
+          // Smoothed fill edge: front faces run about 1.5px past the fill line and fade into the
+          // fill-surface colour, which is what lies behind them there (seen from above)
+          if (isBack || fillLevel <= 0.0 || h > fillLevel + w * 1.5) discard;
+          edgeT = smoothstep(fillLevel, fillLevel + w * 1.5, h);
+        }
+        if (isBack) N = vec3(0.0, 1.0, 0.0);
+      }
+      float m = fillLevel >= 1.0 ? 1.0 : (fillLevel <= 0.0 ? 0.0 : 1.0 - smoothstep(fillLevel - w * 0.5, fillLevel + w * 0.5, h));
+      if (pass > 0.5) m = 0.0;
+      if (pass < 0.5 && emptyOpacity < 1.0) m = 1.0;
+      vec3 empty = mix(emptyColor, factionColor, emptyTint) * emptyBright;
+      vec3 base = mix(empty, factionColor * bodyBright, m);
+      vec3 c = shade(N, base);
+      if (edgeT > 0.0) c = mix(c, shade(vec3(0.0, 1.0, 0.0), base), edgeT);
+      if (capT < 1.0) {
+        vec3 capC = shade(vec3(0.0, 1.0, 0.0), factionColor * bodyBright);
+        alpha = mix(1.0, emptyOpacity, capT);
+        c = mix(capC, c * emptyOpacity, capT) / alpha;
+      }
+      if (fillLevel > 0.0 && fillLevel < 1.0) {
+        float lm = 1.0 - smoothstep(w * 0.75, w * 1.75, abs(h - fillLevel));
+        c = mix(c, vec3(1.0), fillLine * lm);
+      }
+      gl_FragColor = vec4(c, alpha);
+    }`;
+
+  // Contact shadow blob under the unit (alpha-blended black)
+  BABYLON.Effect.ShadersStore['contactFragmentShader'] = `
+    precision highp float;
+    uniform float contactShadow;
+    ${VARY}
+    void main() {
+      float r = length(vLocal.xy);
+      gl_FragColor = vec4(0.0, 0.0, 0.0, contactShadow * exp(-r * r * 4.0) * (1.0 - smoothstep(0.85, 1.0, r)));
+    }`;
+
+  // Camera-facing additive halo sprite (thin-instanceable alternative to the glow layer)
+  BABYLON.Effect.ShadersStore['spriteHaloFragmentShader'] = `
+    precision highp float;
+    uniform float haloAdd, haloFalloff, haloByFill, fillLevel;
+    uniform vec3 factionColor;
+    ${VARY}
+    void main() {
+      float r = length(vLocal.xy);
+      float a = exp(-haloFalloff * r * r) * (1.0 - smoothstep(0.8, 1.0, r));
+      gl_FragColor = vec4(factionColor * haloAdd * mix(1.0, fillLevel, haloByFill) * a, 1.0);
+    }`;
+
+  // Headlight wedge on the ground ahead of the unit (local +X = front)
+  BABYLON.Effect.ShadersStore['coneFragmentShader'] = `
+    precision highp float;
+    uniform float coneStrength, coneAngle, coneLighten, coneStart;
+    uniform vec3 factionColor;
+    ${VARY}
+    void main() {
+      vec2 p = vLocal.xy;
+      float r = length(p);
+      float ha = radians(coneAngle) * 0.5;
+      float aw = 1.0 - smoothstep(ha * 0.6, ha, abs(atan(p.y, p.x)));
+      float rw = smoothstep(coneStart, coneStart + 0.1, r) * pow(max(1.0 - r, 0.0), 1.5);
+      gl_FragColor = vec4(mix(factionColor, vec3(1.0), coneLighten) * coneStrength * aw * rw, 1.0);
+    }`;
+
+  // Light pool on the floor (additive)
+  BABYLON.Effect.ShadersStore['poolFragmentShader'] = `
+    precision highp float;
+    uniform float pool, fillLevel, glowI;
+    uniform vec3 factionColor;
+    ${VARY}
+    void main() {
+      float r = length(vLocal.xy);
+      float a = exp(-r * r * 3.0) * (1.0 - smoothstep(0.8, 1.0, r));
+      gl_FragColor = vec4(factionColor * pool * fillLevel * glowI * a, 1.0);
+    }`;
+
+  const ENV_U = ['viewDirW', 'camRight', 'camUp'];
+  const mk = (name, frag, uniforms, extra) => new BABYLON.ShaderMaterial(name, scene, { vertex: 'unit', fragment: frag },
+    Object.assign({ attributes: ['position', 'normal'], uniforms: ['world', 'worldViewProjection'].concat(uniforms) }, extra || {}));
+
+  const liquidMat = mk('liquid', 'liquid', ['fillLevel', 'meshHeight', 'glowI', 'lightH', 'falloff', 'rimDim', 'capBright', 'line',
+    'reflectAmt', 'liqScale', 'liqOrigin', 'factionColor', ...ENV_U]);
+  liquidMat.backFaceCulling = false;
+  // At wall thickness 0 the liquid coincides with the glass: push it back so the glass always wins in the main pass
+  liquidMat.zOffset = 1;
+  liquidMat.zOffsetUnits = 4;
+  const glassMat = mk('glass', 'glass', ['screenSize', 'fillLevel', 'meshHeight', 'glowI', 'frost', 'milk', 'bleed', 'bleedReach',
+    'refractAmt', 'reflectAmt', 'edge', 'baseColor', 'factionColor', ...ENV_U], { samplers: ['behindTex'] });
+  const poolMat = mk('pool', 'pool', ['pool', 'fillLevel', 'glowI', 'factionColor'], { needAlphaBlending: true });
+  poolMat.alphaMode = BABYLON.Engine.ALPHA_ADD;
+  poolMat.disableDepthWrite = true;
+  poolMat.backFaceCulling = false;
+
+  const FLAT_U = ['fillLevel', 'bodyBright', 'ambient', 'emptyTint', 'emptyBright', 'fillLine', 'emptyOpacity',
+    'toneMode', 'topTone', 'sideTone', 'sideHueShift', 'topThreshold', 'leftTone', 'rightTone', 'sideBlend',
+    'rimStrength', 'rimPower', 'rimLighten', 'rimByFill'];
+  const FLAT_ALL_U = FLAT_U.concat(['pass', 'meshHeight', 'factionColor', 'emptyColor', 'lightDirW', 'viewDirW', 'screenRightW']);
+  const flatMat = mk('flat', 'flat', FLAT_ALL_U);
+  flatMat.setFloat('pass', 0);
+  const flatEmptyMat = mk('flatEmpty', 'flat', FLAT_ALL_U, { needAlphaBlending: true });
+  flatEmptyMat.setFloat('pass', 1);
+  flatEmptyMat.backFaceCulling = false;
+  flatEmptyMat.separateCullingPass = true; // far inside of the shell first, then the near side
+  flatEmptyMat.disableDepthWrite = true;
+  const FLAT_MATS = [flatMat, flatEmptyMat];
+  const contactMat = mk('contact', 'contact', ['contactShadow'], { needAlphaBlending: true });
+  contactMat.disableDepthWrite = true; contactMat.backFaceCulling = false;
+  const haloMat = mk('spriteHalo', 'spriteHalo', ['haloAdd', 'haloFalloff', 'haloByFill', 'fillLevel', 'factionColor'], { needAlphaBlending: true });
+  haloMat.alphaMode = BABYLON.Engine.ALPHA_ADD; haloMat.disableDepthWrite = true; haloMat.backFaceCulling = false;
+  haloMat.depthFunction = BABYLON.Constants.ALWAYS; // glow over the body too; avoids the floor slicing the sprite
+  const CONE = { coneStrength: 0.35, coneLength: 2.5, coneAngle: 40, coneLighten: 0.6 }; // fixed; only preset G shows it
+  const coneMat = mk('cone', 'cone', ['coneStrength', 'coneAngle', 'coneLighten', 'coneStart', 'factionColor'], { needAlphaBlending: true });
+  coneMat.alphaMode = BABYLON.Engine.ALPHA_ADD; coneMat.disableDepthWrite = true; coneMat.backFaceCulling = false;
+
+  const FACTION = BABYLON.Color3.FromHexString(COLORS[0][1]);
+  const BASE = BABYLON.Color3.FromHexString('#e6e3dc');
+  const setFaction = hex => { FACTION.copyFrom(BABYLON.Color3.FromHexString(hex)); [liquidMat, glassMat, poolMat, flatMat, flatEmptyMat, haloMat, coneMat].forEach(m => m.setColor3('factionColor', FACTION)); };
+  colorSel.value = '#9a86ec';
+  setFaction(colorSel.value);
+  colorSel.addEventListener('change', () => setFaction(colorSel.value));
+  glassMat.setColor3('baseColor', BASE);
+  FLAT_MATS.forEach(m => m.setColor3('emptyColor', BASE));
+
+  // ---- UnitTypeVisuals: footprint inside radius-1 circle, base at Y=0, scaled by collisionRadius/1000
+  const SCALE = 400 / 1000, CELL = new BABYLON.Vector3(3.5, 0, 3.5);
+  function makeUnit(mesh) {
+    const bb = mesh.getBoundingInfo().boundingBox;
+    mesh.bakeTransformIntoVertices(BABYLON.Matrix.Translation(0, -bb.minimum.y, 0));
+    mesh.refreshBoundingInfo();
+    const height = mesh.getBoundingInfo().boundingBox.maximum.y;
+    mesh.scaling.setAll(SCALE);
+    mesh.position.copyFrom(CELL);
+    mesh.material = glassMat;
+    const liquid = mesh.clone(mesh.name + 'Liquid');
+    liquid.material = liquidMat;
+    const flat = mesh.clone(mesh.name + 'Flat');
+    flat.material = flatMat;
+    const flatEmpty = mesh.clone(mesh.name + 'FlatEmpty');
+    flatEmpty.material = flatEmptyMat;
+    return { glass: mesh, liquid, flat, flatEmpty, height };
+  }
+  const ball = makeUnit(BABYLON.MeshBuilder.CreateSphere('ball', { diameter: 2, segments: 64 }, scene));
+  const cube = makeUnit(BABYLON.MeshBuilder.CreateBox('cube', { size: Math.SQRT2 }, scene));
+  // Square pyramid, stretched vertically; base corners on the radius-1 circle, edges aligned with the cube
+  const pyrMesh = BABYLON.MeshBuilder.CreateCylinder('pyramid', { height: 2.4, diameterTop: 0, diameterBottom: 2, tessellation: 4 }, scene);
+  pyrMesh.bakeTransformIntoVertices(BABYLON.Matrix.RotationY(Math.PI / 4));
+  pyrMesh.convertToFlatShadedMesh();
+  const pyramid = makeUnit(pyrMesh);
+  // Regular icosahedron (20 faces, "d20"): icosphere with no subdivision, flat normals, rotated to rest on a face like a die
+  const d20Mesh = BABYLON.MeshBuilder.CreateIcoSphere('d20', { radius: 1, subdivisions: 1, flat: true }, scene);
+  {
+    const p = d20Mesh.getVerticesData(BABYLON.VertexBuffer.PositionKind), idx = d20Mesh.getIndices();
+    const vtx = i => BABYLON.Vector3.FromArray(p, idx[i] * 3);
+    const a = vtx(0), b = vtx(1), cc = vtx(2);
+    const centroid = a.add(b).add(cc).scale(1 / 3);
+    const n = centroid.normalizeToNew(); // regular solid: face normal is parallel to the face centroid
+    const q = new BABYLON.Quaternion();
+    BABYLON.Quaternion.FromUnitVectorsToRef(n, new BABYLON.Vector3(0, -1, 0), q);
+    const m = new BABYLON.Matrix();
+    q.toRotationMatrix(m);
+    d20Mesh.bakeTransformIntoVertices(m);
+  }
+  const d20 = makeUnit(d20Mesh);
+  const UNITS = [ball, cube, pyramid, d20];
+  const SHAPE_BTNS = [['shapeBall', ball, 'ball'], ['shapeCube', cube, 'cube'], ['shapePyramid', pyramid, 'pyramid'], ['shapeD20', d20, 'd20']];
+  const groundDisc = (name, y, mat) => {
+    const d = BABYLON.MeshBuilder.CreateDisc(name, { radius: 1, tessellation: 64 }, scene);
+    d.rotation.x = Math.PI / 2; // local +X stays world +X (unit front), local +Y -> world +Z
+    d.position.set(CELL.x, y, CELL.z);
+    d.material = mat;
+    return d;
+  };
+  const poolDisc = groundDisc('pool', 0.004, poolMat);
+  poolDisc.scaling.setAll(1.6);
+  const contactDisc = groundDisc('contact', 0.003, contactMat);
+  const coneDisc = groundDisc('cone', 0.005, coneMat);
+  const haloSprite = BABYLON.MeshBuilder.CreatePlane('spriteHalo', { size: 2 }, scene);
+  haloSprite.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL;
+  haloSprite.material = haloMat;
+
+  // ---- Pre-render of everything behind the glass
+  const behind = new BABYLON.RenderTargetTexture('behind', { width: engine.getRenderWidth(), height: engine.getRenderHeight() }, scene, false, true);
+  behind.renderList = [floor, walls, poolDisc, ...UNITS.map(u => u.liquid)];
+  behind.clearColor = scene.clearColor;
+  behind.samples = 4;
+  scene.customRenderTargets.push(behind);
+  glassMat.setTexture('behindTex', behind);
+
+  // Halo (Minimal only): glow layer on the flat meshes, faction colour, fades with fill
+  const glow = new BABYLON.GlowLayer('halo', scene, { mainTextureSamples: 4 });
+  UNITS.forEach(u => glow.addIncludedOnlyMesh(u.flat));
+  glow.customEmissiveColorSelector = (mesh, subMesh, material, result) =>
+    result.set(FACTION.r * v.fillLevel, FACTION.g * v.fillLevel, FACTION.b * v.fillLevel, 1);
+
+  let unit = ball;
+  function pick(u) {
+    unit = u;
+    const glass = styleSel.value === 'glass';
+    UNITS.forEach(x => {
+      x.glass.setEnabled(x === u && glass); x.liquid.setEnabled(x === u && glass); x.flat.setEnabled(x === u && !glass);
+    });
+    [contactDisc, coneDisc, haloSprite].forEach(m => m.setEnabled(!glass));
+    behind.refreshRate = glass ? 1 : 0; // opaque-scene pre-render only needed for glass
+    groupSets.forEach(([f, s]) => { f.hidden = !!s && s !== styleSel.value; });
+    SHAPE_BTNS.forEach(([id, x]) => document.getElementById(id).setAttribute('aria-pressed', u === x));
+  }
+  applyStyle = () => pick(unit);
+  styleSel.addEventListener('change', applyStyle);
+  applyShadow = () => {
+    shadows.getShadowMap().renderList = [walls].concat(shadowChk.checked ? UNITS.flatMap(u => [u.glass, u.flat]) : []);
+  };
+  shadowChk.addEventListener('change', applyShadow);
+  pick(cube);
+  applyPreset('chosen');
+  SHAPE_BTNS.forEach(([id, x]) => document.getElementById(id).addEventListener('click', () => pick(x)));
+
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let tween = null;
+  document.getElementById('rotate').addEventListener('click', () => {
+    const to = (tween ? tween.to : cam.alpha) + Math.PI / 2;
+    tween = { from: cam.alpha, to, t0: performance.now(), dur: reduce ? 1 : 350 };
+  });
+
+  const dump = document.getElementById('dump');
+  document.getElementById('copy').addEventListener('click', () => {
+    const text = JSON.stringify({ shape: SHAPE_BTNS.find(s => s[1] === unit)[2], preset: presetSel.value, style: styleSel.value,
+      color: colorSel.value, unitShadow: shadowChk.checked, lightFollowsCamera: followChk.checked, ...v }, null, 1);
+    dump.value = text;
+    navigator.clipboard.writeText(text).then(() => {
+      dump.hidden = true;
+      const btn = document.getElementById('copy'); btn.textContent = 'Copied'; setTimeout(() => btn.textContent = 'Copy values', 1200);
+    }).catch(() => { dump.hidden = false; dump.select(); });
+  });
+  document.getElementById('reset').addEventListener('click', () => {
+    KEEP.forEach(k => inputs[k].set(inputs[k].def));
+    applyPreset(presetSel.value);
+  });
+
+  scene.onBeforeRenderObservable.add(() => {
+    if (tween) {
+      const k = Math.min(1, (performance.now() - tween.t0) / tween.dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      cam.alpha = tween.from + (tween.to - tween.from) * e;
+      if (k >= 1) tween = null;
+    }
+    // Preview jump: parabolic arc (slows toward the top, speeds up falling), jumpSpeed jumps per second
+    const jt = (performance.now() / 1000 * v.jumpSpeed) % 1;
+    const yOff = v.jumpMin + (v.jumpMax - v.jumpMin) * 4 * jt * (1 - jt);
+    [unit.glass, unit.flat, unit.flatEmpty].forEach(m => { m.position.y = yOff; });
+
+    // liquid = same mesh, scaled about its centre by (1 - wall thickness)
+    const inset = 1 - v.wall;
+    const c = unit.height / 2;
+    unit.liquid.scaling.setAll(SCALE * inset);
+    unit.liquid.position.set(CELL.x, c * SCALE * (1 - inset) + yOff, CELL.z);
+
+    matte.diffuseColor.copyFrom(FLOOR_COLOR).scaleInPlace(v.floorTone);
+    matteTop.diffuseColor.copyFrom(WALL_COLOR).scaleInPlace(v.wallTone);
+
+    const view = cam.position.subtract(cam.target).normalize();
+    const right = BABYLON.Vector3.Cross(BABYLON.Axis.Y, view).normalize();
+    const up = BABYLON.Vector3.Cross(view, right).normalize();
+    // `right` points screen-left, so light travelling along -right comes from screen-left and hits left-facing faces
+    sideLight.direction.copyFrom(right).scaleInPlace(v.wallSide >= 0 ? -1 : 1);
+    sideLight.intensity = Math.abs(v.wallSide);
+    [liquidMat, glassMat].forEach(m => {
+      m.setVector3('viewDirW', view); m.setVector3('camRight', right); m.setVector3('camUp', up);
+      m.setFloat('meshHeight', unit.height);
+      ['fillLevel', 'glowI', 'reflectAmt'].forEach(k => m.setFloat(k, v[k]));
+    });
+    ['lightH', 'falloff', 'rimDim', 'capBright', 'line'].forEach(k => liquidMat.setFloat(k, v[k]));
+    liquidMat.setFloat('liqScale', SCALE * inset);
+    liquidMat.setVector3('liqOrigin', unit.liquid.position);
+    ['frost', 'milk', 'bleed', 'bleedReach', 'refractAmt', 'edge'].forEach(k => glassMat.setFloat(k, v[k]));
+    glassMat.setVector2('screenSize', new BABYLON.Vector2(engine.getRenderWidth(), engine.getRenderHeight()));
+    ['pool', 'fillLevel', 'glowI'].forEach(k => poolMat.setFloat(k, v[k]));
+
+    // Sun: shadows fall along sunAz; flat units lit mostly from above, tilted toward the sun
+    const el = v.sunElev * Math.PI / 180;
+    const az = v.sunAz * Math.PI / 180 + (followChk.checked ? cam.alpha - ALPHA0 : 0);
+    const hx = Math.cos(az), hz = Math.sin(az);
+    sun.direction.set(hx * Math.cos(el), -Math.sin(el), hz * Math.cos(el));
+    sun.position.set(5 - sun.direction.x * 25, -sun.direction.y * 25, 5 - sun.direction.z * 25);
+    shadows.darkness = 1 - v.shadowStr;
+    const pcss = v.shadowSoft > 0;
+    if (shadows.useContactHardeningShadow !== pcss) {
+      if (pcss) shadows.useContactHardeningShadow = true; else shadows.usePercentageCloserFiltering = true;
+    }
+    shadows.contactHardeningLightSizeUVRatio = v.shadowSoft;
+
+    const lightDirW = new BABYLON.Vector3(-hx * 0.6, 1, -hz * 0.6).normalize();
+    FLAT_MATS.forEach(m => {
+      m.setVector3('lightDirW', lightDirW);
+      m.setVector3('viewDirW', view);
+      m.setVector3('screenRightW', right.scale(-1)); // `right` above points screen-left
+      m.setFloat('meshHeight', unit.height);
+      FLAT_U.forEach(k => m.setFloat(k, v[k]));
+    });
+    const translucent = v.emptyOpacity < 1;
+    flatMat.backFaceCulling = !translucent; // inner back faces form the fill surface when the empty part is see-through
+    UNITS.forEach(u => u.flatEmpty.setEnabled(u === unit && translucent && styleSel.value === 'flat'));
+    UNITS.forEach(u => {
+      u.flat.renderOutline = u === unit && v.outlineWidth > 0;
+      u.flat.outlineWidth = v.outlineWidth;
+      u.flat.outlineColor = BASE;
+    });
+
+    // Ground effects + sprite halo (footprint radius = SCALE in world units)
+    contactDisc.scaling.setAll(v.contactRadius * SCALE);
+    contactMat.setFloat('contactShadow', v.contactShadow);
+    contactDisc.isVisible = v.contactShadow > 0;
+    coneDisc.scaling.setAll(CONE.coneLength * SCALE);
+    ['coneStrength', 'coneAngle', 'coneLighten'].forEach(k => coneMat.setFloat(k, CONE[k]));
+    coneMat.setFloat('coneStart', 1 / CONE.coneLength);
+    coneDisc.isVisible = !!(PRESETS[presetSel.value][6] || {}).headlight;
+    haloSprite.position.set(CELL.x, unit.height * SCALE / 2 + yOff, CELL.z);
+    haloSprite.scaling.setAll(v.haloRadius * SCALE);
+    ['haloAdd', 'haloFalloff', 'haloByFill', 'fillLevel'].forEach(k => haloMat.setFloat(k, v[k]));
+    haloSprite.isVisible = v.haloAdd > 0;
+    glow.isEnabled = v.halo > 0 && styleSel.value === 'flat';
+    glow.intensity = v.halo;
+    if (glow.blurKernelSize !== v.haloSize) glow.blurKernelSize = v.haloSize;
+  });
+
+  engine.runRenderLoop(() => scene.render());
+  window.addEventListener('resize', () => {
+    engine.resize(); frame();
+    behind.resize({ width: engine.getRenderWidth(), height: engine.getRenderHeight() });
+  });
+})();
+</script>
