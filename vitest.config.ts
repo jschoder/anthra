@@ -1,8 +1,8 @@
 import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
 
-const nodeProject = (name: string) => ({
-  test: { name, include: [`test/${name}/**/*.test.ts`], environment: 'node' },
+const nodeProject = (name: string, globalSetup?: string) => ({
+  test: { name, include: [`test/${name}/**/*.test.ts`], environment: 'node', globalSetup },
 });
 
 export default defineConfig({
@@ -11,7 +11,7 @@ export default defineConfig({
       nodeProject('unit'),
       nodeProject('scenario'),
       nodeProject('property'),
-      nodeProject('harness'),
+      nodeProject('harness', 'test/harness/setup.ts'),
       nodeProject('renderer-node'),
       {
         test: {

@@ -2,7 +2,11 @@
   "name": "anthra",
   "private": true,
   "type": "module",
+  "bin": {
+    "anthra": "dist/anthra.js"
+  },
   "scripts": {
+    "build": "rolldown -c",
     "test": "vitest run --coverage",
     "typecheck": "tsc --noEmit"
   },
@@ -13,6 +17,7 @@
     "@vitest/coverage-v8": "4.1.12",
     "fast-check": "^4.11.0",
     "playwright": "^1.65.2",
+    "rolldown": "1.3.4",
     "typescript": "5.9.3",
     "vitest": "4.1.12"
   },

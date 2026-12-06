@@ -41,6 +41,22 @@ describe('Match skeleton', () => {
     expect(match.observerView().tick).toBe(1);
   });
 
+  test('a Faction view names its faction and the current Tick, for Neutral and each player faction', () => {
+    const factions = [1, 2].map((id) => ({ id, player: { ai: 'Idle' } }));
+    const match = createMatch(fixtureRegistry, level(['..'], 2), { factions }, 0);
+    match.step();
+    expect([0, 1, 2].map((id) => match.factionView(id))).toEqual([
+      { tick: 1, factionId: 0 },
+      { tick: 1, factionId: 1 },
+      { tick: 1, factionId: 2 },
+    ]);
+  });
+
+  test('a Faction view of a faction the Level does not have throws', () => {
+    const match = createMatch(fixtureRegistry, level(['.'], 1), { factions: [{ id: 1, player: 'human' }] }, 0);
+    for (const id of [-1, 2, 0.5]) expect(() => match.factionView(id)).toThrow(/no faction/);
+  });
+
   describe('state hash', () => {
     const hashesOf = (rows: string[], seed: number, ticks: number) => {
       const match = createMatch(fixtureRegistry, level(rows), { factions: [] }, seed);

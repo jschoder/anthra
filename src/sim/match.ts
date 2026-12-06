@@ -1,4 +1,4 @@
-import { type MatchConfig, validateConfig } from './config';
+import { type FactionId, type MatchConfig, validateConfig } from './config';
 import { type Grid, copyGrid } from './grid';
 import { createHasher } from './hash';
 import type { Level } from './level';
@@ -6,15 +6,32 @@ import type { UnitTypeRegistry } from './unitType';
 
 export type Tick = number;
 
+/** Ticks between Replay state-hash checkpoints. */
+export const HASH_INTERVAL = 100;
+
+/** One change a Player asks for. No kinds yet: Doctrine and Tech state arrive with ticket 16, Flags with 17. */
+export type PlayerInput = never;
+
+/** Each faction's inputs for one Tick, in (arrival or index) order. */
+export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
+
 /** The unfiltered view of the whole Match: pure data, owned by no Player. */
 export interface ObserverView {
   readonly tick: Tick;
   readonly grid: Grid;
 }
 
+/** Everything one Faction may know: pure data. Its fog-filtered content arrives with ticket 11. */
+export interface FactionView {
+  readonly tick: Tick;
+  readonly factionId: FactionId;
+}
+
 export interface Match {
-  /** Runs one full Tick and returns it. */
-  step(): Tick;
+  /** Runs one full Tick, applying `inputsByFaction` in its Inputs phase, and returns it. */
+  step(inputsByFaction?: InputsByFaction): Tick;
+  /** Throws unless `factionId` is Neutral (0) or a player faction of the Level. */
+  factionView(factionId: FactionId): FactionView;
   observerView(): ObserverView;
   /** A uint32 hash of the full SimCore state at the current Tick. */
   stateHash(): number;
@@ -32,6 +49,12 @@ export function createMatch(
   const grid = copyGrid(level.grid);
   return {
     step: () => ++tick,
+    factionView(factionId) {
+      if (!Number.isInteger(factionId) || factionId < 0 || factionId > level.playerFactions) {
+        throw new Error(`factionView: no faction ${factionId} in this Match`);
+      }
+      return { tick, factionId };
+    },
     observerView: () => ({ tick, grid: copyGrid(grid) }),
     stateHash() {
       const hasher = createHasher();

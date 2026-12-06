@@ -1,10 +1,16 @@
 /** 0 = Neutral, players 1..N. */
 export type FactionId = number;
 
-/** `human`, or an AI Player by registry id. */
-export type PlayerBinding =
-  | 'human'
-  | { readonly ai: string; readonly params?: unknown; readonly decisionInterval?: number };
+/** An AI Player by registry id, with its settings. */
+export interface AiBinding {
+  readonly ai: string;
+  readonly params?: unknown;
+  /** Headless only: the AI acts on Ticks that are multiples of this. Default 1. */
+  readonly decisionInterval?: number;
+}
+
+/** `human`, or an AI Player. */
+export type PlayerBinding = 'human' | AiBinding;
 
 export interface FactionConfig {
   readonly id: FactionId;

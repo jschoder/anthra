@@ -3,11 +3,11 @@ import { type Level, loadLevel } from '../../src/sim/level';
 const HEIGHTS: Record<string, number> = { '.': 0, '#': 1 };
 
 /**
- * A Level from grid strings, loaded through the real loader. String k is X = k and
- * character m is Z = m (same nesting as the JSON `cells` array). `.` = height 0, `#` = height 1.
+ * Level JSON from grid strings. String k is X = k and character m is Z = m (same nesting as the
+ * JSON `cells` array). `.` = height 0, `#` = height 1.
  */
-export function level(rows: string[], playerFactions = 0): Level {
-  return loadLevel({
+export function levelJson(rows: string[], playerFactions = 0) {
+  return {
     width: rows.length,
     depth: rows[0]?.length ?? 0,
     cells: rows.map((row) =>
@@ -18,5 +18,10 @@ export function level(rows: string[], playerFactions = 0): Level {
       }),
     ),
     playerFactions,
-  });
+  };
+}
+
+/** A Level from grid strings (see `levelJson`), loaded through the real loader. */
+export function level(rows: string[], playerFactions = 0): Level {
+  return loadLevel(levelJson(rows, playerFactions));
 }

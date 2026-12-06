@@ -1,0 +1,15 @@
+import type { AiPlayerFactory } from '../ai/player';
+import type { Registries } from '../harness/run';
+
+export enum AiPlayerId {
+  Idle = 'Idle',
+}
+
+/** Never steers: the opponent for a faction that should do nothing. */
+export const idle: AiPlayerFactory = () => ({ act: () => [] });
+
+/** The game's registries, which the shipped bin passes to `runCli`. */
+export const gameRegistries: Registries = {
+  unitTypes: {}, // The game's UnitTypes arrive with units (ticket 05).
+  aiPlayers: { [AiPlayerId.Idle]: idle },
+};
