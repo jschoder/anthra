@@ -22,12 +22,15 @@ export type PlayerInput = never;
 /** Each faction's inputs for one Tick, in (arrival or index) order. */
 export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
 
+/** A unit as a view shows it: plus `maxHealth`, an Observable field computed from its owner's Tech state ([29]). */
+export type ViewUnit = Unit & { readonly maxHealth: number };
+
 /** The unfiltered view of the whole Match: pure data, owned by no Player. */
 export interface ObserverView {
   readonly tick: Tick;
   readonly grid: PackedGrid;
   /** Every unit with every field, in ascending UnitId. */
-  readonly units: readonly Unit[];
+  readonly units: readonly ViewUnit[];
 }
 
 /** Everything one Faction may know: pure data. Its fog-filtered content arrives with ticket 11. */
@@ -71,7 +74,11 @@ export function createMatch(
       }
       return { tick, factionId };
     },
-    observerView: () => ({ tick, grid: packGrid(grid), units: structuredClone([...units.byId.values()]) }),
+    observerView: () => ({
+      tick,
+      grid: packGrid(grid),
+      units: [...units.byId.values()].map((u) => ({ ...structuredClone(u), maxHealth: registry[u.typeId]!.maxHealth(factions[u.factionId]!) })),
+    }),
     stateHash() {
       const hasher = createHasher();
       hasher.int(seed);

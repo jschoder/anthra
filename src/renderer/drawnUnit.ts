@@ -1,0 +1,58 @@
+import { SUB_UNITS } from '../sim/coords';
+import type { ViewUnit } from '../sim/match';
+import { HEADING_STEPS } from '../sim/unit';
+import type { UnitType } from '../sim/unitType';
+import type { FactionColours, Rgb } from './factionColour';
+
+/** One unit as the Renderer draws it this frame: world units, Renderer floats. */
+export interface DrawnUnit {
+  readonly typeId: string;
+  readonly x: number;
+  /** Height of the mesh base above the floor: 0 at rest (a hop or a sinking Corpse moves it later). */
+  readonly y: number;
+  readonly z: number;
+  /** A binary angle, as Heading ([13], ADR 0006). */
+  readonly heading: number;
+  /** The mesh's uniform scale: `collisionRadius / 1000` ([29]). */
+  readonly scale: number;
+  readonly colour: Rgb;
+  /** Health / MaxHealth: 0 shows no faction colour, 1 no empty part ([27]). */
+  readonly fill: number;
+}
+
+/** Floats per instance in the thin-instance matrix buffer. */
+export const INSTANCE_MATRIX_STRIDE = 16;
+/** Floats per instance in the `unitData` buffer: rgb = Faction colour, a = fill. */
+export const INSTANCE_DATA_STRIDE = 4;
+
+/** A view unit at rest, as drawn. Its colour comes from its current `factionId` through the table ([24]). */
+export function drawnUnit(unit: ViewUnit, type: UnitType, colourOf: FactionColours): DrawnUnit {
+  return {
+    typeId: unit.typeId,
+    x: unit.position.x / SUB_UNITS,
+    y: 0,
+    z: unit.position.z / SUB_UNITS,
+    heading: unit.heading,
+    scale: type.collisionRadius / SUB_UNITS,
+    colour: colourOf(unit.factionId),
+    fill: unit.health / unit.maxHealth,
+  };
+}
+
+/**
+ * Writes `unit` into slot `k` of the thin-instance buffers. The matrix is Babylon's layout (row
+ * vectors, translation last): scale, then a turn about Y that takes the mesh front (+X) toward +Z as
+ * Heading grows, then the move to the unit's place.
+ */
+export function writeInstance(unit: DrawnUnit, matrices: Float32Array, data: Float32Array, k: number): void {
+  const angle = (unit.heading * 2 * Math.PI) / HEADING_STEPS;
+  const c = Math.cos(angle) * unit.scale;
+  const s = Math.sin(angle) * unit.scale;
+  matrices.set([
+    c, 0, s, 0,
+    0, unit.scale, 0, 0,
+    -s, 0, c, 0,
+    unit.x, unit.y, unit.z, 1,
+  ], k * INSTANCE_MATRIX_STRIDE);
+  data.set([...unit.colour, unit.fill], k * INSTANCE_DATA_STRIDE);
+}

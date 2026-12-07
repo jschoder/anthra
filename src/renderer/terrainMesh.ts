@@ -35,6 +35,8 @@ function terrainMaterial(name: string, scene: Scene, setUp: (m: StandardMaterial
 export interface Terrain {
   readonly materials: readonly Material[];
   readonly meshes: readonly Mesh[];
+  /** The block meshes: they cast the sun's shadow ([41]). */
+  readonly casters: readonly Mesh[];
 }
 
 /**
@@ -42,7 +44,13 @@ export interface Terrain {
  * the void plane around the map. Built once: rebuilding dirty chunks arrives with fog (ticket 12).
  */
 export function createTerrain(scene: Scene, width: number, depth: number, cellAt: TerrainAccessor): Terrain {
-  const floor = terrainMaterial('floor', scene, (m) => (m.diffuseColor = FLOOR_COLOUR));
+  const floor = terrainMaterial('floor', scene, (m) => {
+    m.diffuseColor = FLOOR_COLOUR;
+    // A unit's inner base face (part of its fill surface, seen through the empty part) lies on the
+    // floor at Y = 0. Pushed back in depth, the floor loses to it instead of z-fighting ([41]).
+    m.zOffset = 1;
+    m.zOffsetUnits = 4;
+  });
   const block = terrainMaterial('block', scene, (m) => (m.diffuseColor = BLOCK_COLOUR));
   const voidPlane = terrainMaterial('void', scene, (m) => {
     m.disableLighting = true;
@@ -50,8 +58,8 @@ export function createTerrain(scene: Scene, width: number, depth: number, cellAt
     m.emissiveColor = Color3.FromHexString(VOID_COLOUR);
   });
   const meshes: Mesh[] = [];
-  const add = (name: string, geometry: QuadGeometry, material: Material) => {
-    if (geometry.indices.length === 0) return;
+  const add = (name: string, geometry: QuadGeometry, material: Material): Mesh | undefined => {
+    if (geometry.indices.length === 0) return undefined;
     const mesh = new Mesh(name, scene);
     const data = new VertexData();
     data.positions = geometry.positions;
@@ -60,15 +68,19 @@ export function createTerrain(scene: Scene, width: number, depth: number, cellAt
     data.applyToMesh(mesh);
     mesh.material = material;
     mesh.isPickable = false;
+    mesh.receiveShadows = material !== voidPlane;
     meshes.push(mesh);
+    return mesh;
   };
+  const casters: Mesh[] = [];
   for (let cx = 0; cx * TERRAIN_CHUNK < width; cx++) {
     for (let cz = 0; cz * TERRAIN_CHUNK < depth; cz++) {
       const chunk = chunkGeometry(cellAt, width, depth, cx, cz);
       add(`floor ${cx},${cz}`, chunk.floor, floor);
-      add(`block ${cx},${cz}`, chunk.block, block);
+      const blocks = add(`block ${cx},${cz}`, chunk.block, block);
+      if (blocks) casters.push(blocks);
     }
   }
   add('void', voidFrameGeometry(width, depth), voidPlane);
-  return { materials: [floor, block, voidPlane], meshes };
+  return { materials: [floor, block, voidPlane], meshes, casters };
 }

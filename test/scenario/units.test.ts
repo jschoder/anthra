@@ -22,7 +22,7 @@ describe('units placed by the Level', () => {
       { typeId: 'Stateful', factionId: 0, position: { x: 500, z: 3500 } },
     ]);
     const { units } = createMatch(registry, lvl, human(1), 9).observerView();
-    expect(units.map(({ traits: _, ...u }) => u)).toEqual([
+    expect(units.map(({ traits: _, maxHealth: __, ...u }) => u)).toEqual([
       { id: 1, typeId: 'Stateful', factionId: 1, position: position(500, 500), health: 70, heading: 1024, flagAssignment: null, state: { phase: 'idle', count: 0 } },
       { id: 2, typeId: 'Plain', factionId: 0, position: position(1500, 2500), health: 40, heading: 0, flagAssignment: null, state: {} },
       { id: 3, typeId: 'Stateful', factionId: 0, position: position(500, 3500), health: 70, heading: 0, flagAssignment: null, state: { phase: 'idle', count: 0 } },
@@ -39,6 +39,21 @@ describe('units placed by the Level', () => {
     };
     const { units } = createMatch(registry, loadLevel(json), human(1, 2), 0).observerView();
     expect(units.map((u) => u.health)).toEqual([150, 120, 100]);
+  });
+
+  test("the Observer view carries each unit's maxHealth under its owner faction's Tech, which the Renderer's fill divides by", () => {
+    const bonusOf = (faction: Faction) => (faction.tech as { health?: number }).health ?? 0;
+    const registry: UnitTypeRegistry = {
+      Teched: fixtureType('Teched', { maxHealth: (f) => 100 + bonusOf(f) }),
+      Plain: fixtureType('Plain', { maxHealth: () => 40 }),
+    };
+    const at = (typeId: string, x: number, factionId: number) => ({ typeId, factionId, position: { x, z: 500 } });
+    const json = {
+      ...levelJson(['.', '.', '.'], 1, [at('Teched', 500, 1), at('Teched', 1500, 0), at('Plain', 2500, 1)]),
+      startingState: [{ factionId: 1, tech: { health: 50 } }],
+    };
+    const { units } = createMatch(registry, loadLevel(json), human(1), 0).observerView();
+    expect(units.map((u) => u.maxHealth)).toEqual([150, 100, 40]);
   });
 
   describe('T42.6 Level-placed units get rolled traits', () => {
