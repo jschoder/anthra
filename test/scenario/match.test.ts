@@ -1,17 +1,20 @@
 import { describe, expect, test } from 'vitest';
 import { height, packGrid } from '../../src/sim/grid';
+import { loadLevel } from '../../src/sim/level';
 import { createMatch } from '../../src/sim/match';
-import { fixtureRegistry } from '../fixtures/registry';
-import { level } from '../fixtures/world';
+import { FixtureUnitTypeId, fixtureRegistry, fixtureType } from '../fixtures/registry';
+import { level, levelJson } from '../fixtures/world';
+
+const blocker = (x: number, z: number) => ({ typeId: FixtureUnitTypeId.Blocker, factionId: 0, position: { x, z } });
 
 describe('Match skeleton', () => {
   test('a Match starts at Tick 0, steps Tick by Tick and shows its Grid in the Observer view', () => {
     const lvl = level(['.#', '..', '#.']);
     const match = createMatch(fixtureRegistry, lvl, { factions: [] }, 7);
-    expect(match.observerView()).toEqual({ tick: 0, grid: packGrid(lvl.grid) });
+    expect(match.observerView()).toEqual({ tick: 0, grid: packGrid(lvl.grid), units: [] });
     expect(match.step()).toBe(1);
     expect(match.step()).toBe(2);
-    expect(match.observerView()).toEqual({ tick: 2, grid: packGrid(lvl.grid) });
+    expect(match.observerView()).toEqual({ tick: 2, grid: packGrid(lvl.grid), units: [] });
   });
 
   test('the Observer view is a snapshot: changing it leaves the Match unchanged', () => {
@@ -20,6 +23,15 @@ describe('Match skeleton', () => {
     const view = match.observerView();
     view.grid.heights[0] = 1;
     expect(match.observerView().grid.heights[0]).toBe(0);
+  });
+
+  test('the Observer view is a snapshot of the units too', () => {
+    const match = createMatch(fixtureRegistry, level(['.'], 0, [blocker(500, 500)]), { factions: [] }, 7);
+    const view = match.observerView();
+    const before = structuredClone(view.units);
+    (view.units[0] as { health: number }).health = 0;
+    (view.units[0]!.state as Record<string, unknown>).x = 1;
+    expect(match.observerView().units).toEqual(before);
   });
 
   test('the Match owns its Grid: changing the Level afterwards leaves the Match unchanged', () => {
@@ -80,6 +92,37 @@ describe('Match skeleton', () => {
       expect(hashesOf(['.#', '..'], 43, 0)[0]).not.toBe(base[0]);
       expect(hashesOf(['..', '.#'], 42, 0)[0]).not.toBe(base[0]);
       expect(hashesOf(['.#.', '...'], 42, 0)[0]).not.toBe(base[0]);
+    });
+
+    describe('covers units and faction state', () => {
+      const hashOf = (units: unknown[], startingState: unknown[] = [], registry = fixtureRegistry) =>
+        createMatch(registry, loadLevel({ ...levelJson(['..', '..'], 0, units), startingState }), { factions: [] }, 42).stateHash();
+      const base = hashOf([blocker(500, 500)]);
+
+      test('a placed unit, its position, its heading and its type change it', () => {
+        expect(hashOf([])).not.toBe(base);
+        expect(hashOf([blocker(501, 500)])).not.toBe(base);
+        expect(hashOf([{ ...blocker(500, 500), heading: 1 }])).not.toBe(base);
+        expect(hashOf([blocker(500, 500), blocker(1500, 1500)])).not.toBe(base);
+        const other = { ...fixtureRegistry, Other: fixtureType('Other') };
+        expect(hashOf([{ ...blocker(500, 500), typeId: 'Other' }], [], other)).not.toBe(base);
+      });
+
+      test("a unit's health and state change it", () => {
+        const hashWith = (fields: Parameters<typeof fixtureType>[1]) =>
+          hashOf([blocker(500, 500)], [], { [FixtureUnitTypeId.Blocker]: fixtureType(FixtureUnitTypeId.Blocker, fields) });
+        expect(hashWith({})).toBe(base);
+        expect(hashWith({ maxHealth: () => 99 })).not.toBe(base);
+        expect(hashWith({ initialState: () => ({ ammo: 3 }) })).not.toBe(hashWith({ initialState: () => ({ ammo: 4 }) }));
+      });
+
+      test('starting Tech state and Doctrine change it, and key order in them does not', () => {
+        expect(hashOf([blocker(500, 500)], [{ factionId: 0, tech: { a: 1 } }])).not.toBe(base);
+        expect(hashOf([blocker(500, 500)], [{ factionId: 0, doctrine: { a: 1 } }])).not.toBe(base);
+        expect(hashOf([], [{ factionId: 0, tech: { a: 1, b: [2, { c: 3, d: 4 }] } }])).toBe(
+          hashOf([], [{ factionId: 0, tech: { b: [2, { d: 4, c: 3 }], a: 1 } }]),
+        );
+      });
     });
   });
 

@@ -10,6 +10,6 @@ export const idle: AiPlayerFactory = () => ({ act: () => [] });
 
 /** The game's registries, which the shipped bin passes to `runCli`. */
 export const gameRegistries: Registries = {
-  unitTypes: {}, // The game's UnitTypes arrive with units (ticket 05).
+  unitTypes: {}, // The game's UnitTypes, and its UnitTypeId enum, arrive with the starter roster (ticket 26).
   aiPlayers: { [AiPlayerId.Idle]: idle },
 };

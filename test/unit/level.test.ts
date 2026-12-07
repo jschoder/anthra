@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { SUB_UNITS, cell, cellOf, position } from '../../src/sim/coords';
+import { BASELINE_TECH, DEFAULT_DOCTRINE } from '../../src/sim/faction';
 import { MAX_HEIGHT, cellAt, height } from '../../src/sim/grid';
 import { loadLevel } from '../../src/sim/level';
+import { HEADING_STEPS } from '../../src/sim/unit';
 
 /** 3 wide (X), 2 deep (Z); cells[i][j] is Cell (i, j). */
 const validJson = () => ({
@@ -13,6 +15,15 @@ const validJson = () => ({
     [{ height: 2 }, { height: 0 }],
   ],
   playerFactions: 2,
+  startingState: [
+    { factionId: 2, tech: { level: 3 }, doctrine: { stance: 'calm' } },
+    { factionId: 0, tech: [1] },
+    { factionId: 1, doctrine: 'opaque' },
+  ] as unknown[],
+  units: [
+    { typeId: 'Blocker', factionId: 2, position: { x: 500, z: 500 }, heading: 1024 },
+    { typeId: 'Other', factionId: 0, position: { x: 1500, z: -7 } },
+  ] as unknown[],
 });
 
 const flat = (width: number, depth: number) => ({
@@ -20,6 +31,7 @@ const flat = (width: number, depth: number) => ({
   depth,
   cells: Array.from({ length: width }, () => Array.from({ length: depth }, () => ({ height: 0 }))),
   playerFactions: 0,
+  units: [],
 });
 
 describe('level loader', () => {
@@ -31,6 +43,25 @@ describe('level loader', () => {
     expect(cellAt(level.grid, cell(0, 1)).height).toBe(1);
     expect(cellAt(level.grid, cell(1, 1)).height).toBe(0);
     expect(cellAt(level.grid, cell(2, 0)).height).toBe(2);
+  });
+
+  test('a valid level loads its unit placements in file order, with heading 0 when none is given', () => {
+    const level = loadLevel(JSON.parse(JSON.stringify(validJson())));
+    expect(level.units).toEqual([
+      { typeId: 'Blocker', factionId: 2, position: position(500, 500), heading: 1024 },
+      { typeId: 'Other', factionId: 0, position: position(1500, -7), heading: 0 },
+    ]);
+  });
+
+  test('startingState is indexed by FactionId 0..playerFactions; a faction left out, or a field left out, starts at baseline', () => {
+    expect(loadLevel(validJson()).startingState).toEqual([
+      { tech: [1], doctrine: DEFAULT_DOCTRINE },
+      { tech: BASELINE_TECH, doctrine: 'opaque' },
+      { tech: { level: 3 }, doctrine: { stance: 'calm' } },
+    ]);
+    const { startingState, ...rest } = validJson();
+    expect(startingState).toBeDefined();
+    expect(loadLevel(rest).startingState).toEqual([0, 1, 2].map(() => ({ tech: BASELINE_TECH, doctrine: DEFAULT_DOCTRINE })));
   });
 
   test('T14.2 cellAt reads edge cells, and one step beyond any edge has height 1', () => {
@@ -98,7 +129,64 @@ describe('level loader', () => {
       });
     }
   });
+
+  describe('T46.1 each starting-unit malformation throws at load', () => {
+    const cases: [string, () => unknown, RegExp][] = [
+      ['an unknown unit field', () => withUnit({ ...unitJson(), health: 5 }), /level\.units\[1\]\.health/],
+      ['an unknown startingState field', () => withStart({ factionId: 1, flags: [] }), /level\.startingState\[1\]\.flags/],
+      ['a unit factionId above playerFactions', () => withUnit({ ...unitJson(), factionId: 3 }), /level\.units\[1\]\.factionId/],
+      ['a startingState entry above playerFactions', () => withStart({ factionId: 3 }), /level\.startingState\[1\]\.factionId/],
+      ['a startingState entry below 0', () => withStart({ factionId: -1 }), /level\.startingState\[1\]\.factionId/],
+      ['two startingState entries for one faction', () => withStart({ factionId: 2 }), /level\.startingState\[1\]\.factionId/],
+    ];
+    for (const [name, json, message] of cases) {
+      test(name, () => {
+        expect(() => loadLevel(json())).toThrow(message);
+      });
+    }
+  });
+
+  describe('other unit-list and startingState malformations throw at load', () => {
+    const cases: [string, () => unknown, RegExp][] = [
+      ['a missing units', () => without('units'), /level\.units/],
+      ['units that are not an array', () => ({ ...validJson(), units: {} }), /level\.units/],
+      ['a unit that is not an object', () => withUnit('Blocker'), /level\.units\[1\]/],
+      ['a missing typeId', () => withUnit({ factionId: 0, position: { x: 0, z: 0 } }), /level\.units\[1\]\.typeId/],
+      ['a typeId that is not a string', () => withUnit({ ...unitJson(), typeId: 7 }), /level\.units\[1\]\.typeId/],
+      ['a negative unit factionId', () => withUnit({ ...unitJson(), factionId: -1 }), /level\.units\[1\]\.factionId/],
+      ['a missing position', () => withUnit({ typeId: 'Blocker', factionId: 0 }), /level\.units\[1\]\.position/],
+      ['a non-integer position', () => withUnit({ ...unitJson(), position: { x: 0.5, z: 0 } }), /level\.units\[1\]\.position\.x/],
+      ['a position beyond safe integers', () => withUnit({ ...unitJson(), position: { x: 0, z: 2 ** 53 } }), /level\.units\[1\]\.position\.z/],
+      ['an unknown position field', () => withUnit({ ...unitJson(), position: { x: 0, y: 0, z: 0 } }), /level\.units\[1\]\.position\.y/],
+      ['a heading of HEADING_STEPS', () => withUnit({ ...unitJson(), heading: HEADING_STEPS }), /level\.units\[1\]\.heading/],
+      ['a negative heading', () => withUnit({ ...unitJson(), heading: -1 }), /level\.units\[1\]\.heading/],
+      ['a non-integer heading', () => withUnit({ ...unitJson(), heading: 1.5 }), /level\.units\[1\]\.heading/],
+      ['a startingState that is not an array', () => ({ ...validJson(), startingState: {} }), /level\.startingState/],
+      ['a startingState entry without factionId', () => withStart({ tech: {} }), /level\.startingState\[1\]\.factionId/],
+    ];
+    for (const [name, json, message] of cases) {
+      test(name, () => {
+        expect(() => loadLevel(json())).toThrow(message);
+      });
+    }
+  });
 });
+
+const unitJson = () => ({ typeId: 'Blocker', factionId: 1, position: { x: 1500, z: 500 } });
+
+/** `validJson` with its second unit replaced. */
+function withUnit(u: unknown) {
+  const json = validJson();
+  json.units[1] = u;
+  return json;
+}
+
+/** `validJson` with its second startingState entry replaced. */
+function withStart(entry: unknown) {
+  const json = validJson();
+  json.startingState[1] = entry;
+  return json;
+}
 
 test('Height accepts only integers 0..MAX_HEIGHT', () => {
   for (const bad of [-1, 0.5, NaN, Infinity, 2 ** 53, MAX_HEIGHT + 1]) expect(() => height(bad)).toThrow(/Height/);

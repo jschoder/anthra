@@ -1,8 +1,12 @@
+import { hitsBlocking, unitsOverlap } from './collision';
 import { type FactionId, type MatchConfig, validateConfig } from './config';
-import { type PackedGrid, copyGrid, packGrid } from './grid';
+import type { Faction } from './faction';
+import { type Grid, type PackedGrid, copyGrid, packGrid } from './grid';
 import { createHasher } from './hash';
 import type { Level } from './level';
-import type { UnitTypeRegistry } from './unitType';
+import { rollTraits } from './traits';
+import { type Unit, type Units, createUnits } from './unit';
+import { type UnitTypeRegistry, validateRegistry } from './unitType';
 
 export type Tick = number;
 
@@ -22,6 +26,8 @@ export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
 export interface ObserverView {
   readonly tick: Tick;
   readonly grid: PackedGrid;
+  /** Every unit with every field, in ascending UnitId. */
+  readonly units: readonly Unit[];
 }
 
 /** Everything one Faction may know: pure data. Its fog-filtered content arrives with ticket 11. */
@@ -41,15 +47,22 @@ export interface Match {
 }
 
 export function createMatch(
-  _registry: UnitTypeRegistry,
+  registry: UnitTypeRegistry,
   level: Level,
   config: MatchConfig,
   seed: number,
 ): Match {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffff_ffff) throw new Error(`seed must be a uint32, got ${seed}`);
   validateConfig(config, level.playerFactions);
+  validateRegistry(registry);
   let tick: Tick = 0;
   const grid = copyGrid(level.grid);
+  const factions: Faction[] = level.startingState.map(({ tech, doctrine }, id) => ({
+    id,
+    tech: structuredClone(tech),
+    doctrine: structuredClone(doctrine),
+  }));
+  const units = placeUnits(registry, level, grid, factions, seed);
   return {
     step: () => ++tick,
     factionView(factionId) {
@@ -58,7 +71,7 @@ export function createMatch(
       }
       return { tick, factionId };
     },
-    observerView: () => ({ tick, grid: packGrid(grid) }),
+    observerView: () => ({ tick, grid: packGrid(grid), units: structuredClone([...units.byId.values()]) }),
     stateHash() {
       const hasher = createHasher();
       hasher.int(seed);
@@ -67,7 +80,42 @@ export function createMatch(
       hasher.int(grid.width);
       hasher.int(grid.depth);
       for (const row of grid.cells) for (const c of row) hasher.int(c.height);
+      hasher.plain(factions);
+      hasher.plain([...units.byId.values()]);
       return hasher.digest();
     },
   };
+}
+
+/**
+ * The Level's units in file order: entry k gets UnitId k, full health under its faction's starting Tech,
+ * and rolled Traits ([46]). Throws on a placement that overlaps a unit or a Blocking cell (ADR 0009).
+ */
+function placeUnits(registry: UnitTypeRegistry, level: Level, grid: Grid, factions: readonly Faction[], seed: number): Units {
+  const units = createUnits();
+  level.units.forEach(({ typeId, factionId, position, heading }, k) => {
+    const path = `level.units[${k}]`;
+    if (!Object.hasOwn(registry, typeId)) throw new Error(`${path}.typeId: no UnitType ${JSON.stringify(typeId)} in the registry`);
+    const type = registry[typeId]!;
+    const r = type.collisionRadius;
+    if (hitsBlocking(grid, position, r)) throw new Error(`${path}: penetrates a Blocking cell at (${position.x}, ${position.z})`);
+    for (const other of units.byId.values()) {
+      if (unitsOverlap(position, r, other.position, registry[other.typeId]!.collisionRadius)) {
+        throw new Error(`${path}: overlaps level.units[${other.id - 1}]`);
+      }
+    }
+    const id = k + 1;
+    units.insert({
+      id,
+      typeId,
+      factionId,
+      position,
+      health: type.maxHealth(factions[factionId]!),
+      heading,
+      traits: rollTraits(type.traitRanges, seed, id),
+      flagAssignment: null,
+      state: type.initialState(),
+    });
+  });
+  return units;
 }

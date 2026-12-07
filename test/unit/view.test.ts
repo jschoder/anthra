@@ -2,17 +2,22 @@ import { describe, expect, test } from 'vitest';
 import { cell } from '../../src/sim/coords';
 import { cellAt, packedCellAt } from '../../src/sim/grid';
 import { createMatch } from '../../src/sim/match';
-import { fixtureRegistry } from '../fixtures/registry';
+import { FixtureUnitTypeId, fixtureRegistry } from '../fixtures/registry';
 import { level } from '../fixtures/world';
 
 const twoFactions = () => {
   const factions = [1, 2].map((id) => ({ id, player: { ai: 'Idle' } }));
-  return createMatch(fixtureRegistry, level(['.#.', '#..'], 2), { factions }, 3);
+  const units = [
+    { typeId: FixtureUnitTypeId.Blocker, factionId: 1, position: { x: 500, z: 500 }, heading: 7 },
+    { typeId: FixtureUnitTypeId.Blocker, factionId: 0, position: { x: 1500, z: 2500 } },
+  ];
+  return createMatch(fixtureRegistry, level(['.#.', '#..'], 2, units), { factions }, 3);
 };
 
 describe('views as pure data', () => {
   test('T30.7 a view survives a structured-clone round trip unchanged', () => {
     const match = twoFactions();
+    expect(match.observerView().units).toHaveLength(2);
     for (const view of [match.observerView(), match.factionView(0), match.factionView(2)]) {
       expect(structuredClone(view)).toEqual(view);
     }
