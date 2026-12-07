@@ -1,4 +1,4 @@
-import { type CellData, type Grid, height } from './grid';
+import { type CellData, type Grid, MAX_HEIGHT, height } from './grid';
 
 /** Per-side Grid size bound ([13]): keeps every sub-unit product exact. */
 export const MAX_GRID_SIDE = 4096;
@@ -23,7 +23,7 @@ export function loadLevel(json: unknown): Level {
 
 function loadCell(json: unknown, path: string): CellData {
   const raw = object(json, path, ['height']);
-  return { height: height(integer(raw.height, `${path}.height`, 0, Number.MAX_SAFE_INTEGER)) };
+  return { height: height(integer(raw.height, `${path}.height`, 0, MAX_HEIGHT)) };
 }
 
 function fail(path: string, expected: string, value: unknown): never {

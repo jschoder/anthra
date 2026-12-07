@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { SUB_UNITS, cell, cellOf, position } from '../../src/sim/coords';
-import { cellAt, height } from '../../src/sim/grid';
+import { MAX_HEIGHT, cellAt, height } from '../../src/sim/grid';
 import { loadLevel } from '../../src/sim/level';
 
 /** 3 wide (X), 2 deep (Z); cells[i][j] is Cell (i, j). */
@@ -73,6 +73,7 @@ describe('level loader', () => {
       ['a row count that does not match width', () => ({ ...validJson(), width: 4 }), /level\.cells/],
       ['a column count that does not match depth', () => ({ ...validJson(), depth: 3 }), /level\.cells\[0\]/],
       ['a negative height', () => withCell({ height: -1 }), /level\.cells\[1\]\[0\]\.height/],
+      ['a height above MAX_HEIGHT', () => withCell({ height: MAX_HEIGHT + 1 }), /level\.cells\[1\]\[0\]\.height/],
       ['a non-integer height', () => withCell({ height: 0.5 }), /level\.cells\[1\]\[0\]\.height/],
       ['a height given as a string', () => withCell({ height: '0' }), /level\.cells\[1\]\[0\]\.height/],
       ['a missing height', () => withCell({}), /level\.cells\[1\]\[0\]\.height/],
@@ -99,10 +100,10 @@ describe('level loader', () => {
   });
 });
 
-test('Height accepts only non-negative safe integers', () => {
-  for (const bad of [-1, 0.5, NaN, Infinity, 2 ** 53]) expect(() => height(bad)).toThrow(/Height/);
+test('Height accepts only integers 0..MAX_HEIGHT', () => {
+  for (const bad of [-1, 0.5, NaN, Infinity, 2 ** 53, MAX_HEIGHT + 1]) expect(() => height(bad)).toThrow(/Height/);
   expect(height(0)).toBe(0);
-  expect(height(7)).toBe(7);
+  expect(height(MAX_HEIGHT)).toBe(MAX_HEIGHT);
 });
 
 function withCell(c: unknown) {

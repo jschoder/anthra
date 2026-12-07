@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { height } from '../../src/sim/grid';
+import { height, packGrid } from '../../src/sim/grid';
 import { createMatch } from '../../src/sim/match';
 import { fixtureRegistry } from '../fixtures/registry';
 import { level } from '../fixtures/world';
@@ -8,25 +8,25 @@ describe('Match skeleton', () => {
   test('a Match starts at Tick 0, steps Tick by Tick and shows its Grid in the Observer view', () => {
     const lvl = level(['.#', '..', '#.']);
     const match = createMatch(fixtureRegistry, lvl, { factions: [] }, 7);
-    expect(match.observerView()).toEqual({ tick: 0, grid: lvl.grid });
+    expect(match.observerView()).toEqual({ tick: 0, grid: packGrid(lvl.grid) });
     expect(match.step()).toBe(1);
     expect(match.step()).toBe(2);
-    expect(match.observerView()).toEqual({ tick: 2, grid: lvl.grid });
+    expect(match.observerView()).toEqual({ tick: 2, grid: packGrid(lvl.grid) });
   });
 
   test('the Observer view is a snapshot: changing it leaves the Match unchanged', () => {
     const lvl = level(['..']);
     const match = createMatch(fixtureRegistry, lvl, { factions: [] }, 7);
     const view = match.observerView();
-    view.grid.cells[0]![0]!.height = height(1);
-    expect(match.observerView().grid.cells[0]![0]!.height).toBe(0);
+    view.grid.heights[0] = 1;
+    expect(match.observerView().grid.heights[0]).toBe(0);
   });
 
   test('the Match owns its Grid: changing the Level afterwards leaves the Match unchanged', () => {
     const lvl = level(['..']);
     const match = createMatch(fixtureRegistry, lvl, { factions: [] }, 7);
     lvl.grid.cells[0]![0]!.height = height(1);
-    expect(match.observerView().grid.cells[0]![0]!.height).toBe(0);
+    expect(match.observerView().grid.heights[0]).toBe(0);
   });
 
   test('T46.5 a level with playerFactions 0 loads with a config that binds no factions, and steps', () => {

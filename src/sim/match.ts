@@ -1,10 +1,13 @@
 import { type FactionId, type MatchConfig, validateConfig } from './config';
-import { type Grid, copyGrid } from './grid';
+import { type PackedGrid, copyGrid, packGrid } from './grid';
 import { createHasher } from './hash';
 import type { Level } from './level';
 import type { UnitTypeRegistry } from './unitType';
 
 export type Tick = number;
+
+/** Wall-clock milliseconds per Tick at game speed 1 (10 Ticks/s). SimCore never reads the clock; the browser Worker does. */
+export const TICK_MS = 100;
 
 /** Ticks between Replay state-hash checkpoints. */
 export const HASH_INTERVAL = 100;
@@ -18,7 +21,7 @@ export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
 /** The unfiltered view of the whole Match: pure data, owned by no Player. */
 export interface ObserverView {
   readonly tick: Tick;
-  readonly grid: Grid;
+  readonly grid: PackedGrid;
 }
 
 /** Everything one Faction may know: pure data. Its fog-filtered content arrives with ticket 11. */
@@ -55,7 +58,7 @@ export function createMatch(
       }
       return { tick, factionId };
     },
-    observerView: () => ({ tick, grid: copyGrid(grid) }),
+    observerView: () => ({ tick, grid: packGrid(grid) }),
     stateHash() {
       const hasher = createHasher();
       hasher.int(seed);
