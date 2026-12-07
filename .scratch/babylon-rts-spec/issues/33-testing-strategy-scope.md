@@ -331,7 +331,7 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T27.1 At fill 1 a unit shows no empty part, and at fill 0 no faction colour.
 - T27.2 For every shape (ball, cube, pyramid, d20) at rest, the fill boundary is at `fill × meshHeight`: the pixel just below the projected boundary has the faction colour, and the one just above is milky.
 - T27.3 Two units at rest at the same fill level have their boundary at the same relative height.
-- T27.4 Each UnitType makes exactly two draw calls: the solid group and the see-through group.
+- T27.4 Each UnitType draws as two groups, the solid and the see-through, in a fixed number of draw calls whatever its unit count: one for the solid group, two for the see-through group (back faces, then front faces).
 - T27.5 Changing one unit's fill or colour changes only that instance.
 - T27.6 The empty part's colour doesn't depend on the faction.
 - T27.7 A unit's shadow is its full silhouette at every fill level: its pixel count is the same at fill 0 and fill 1.
