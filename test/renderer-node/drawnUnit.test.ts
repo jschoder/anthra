@@ -3,7 +3,7 @@ import { describe, expect } from 'vitest';
 import { factionColours } from '../../src/renderer/factionColour';
 import { INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, drawnUnit, writeInstance } from '../../src/renderer/drawnUnit';
 import { position } from '../../src/sim/coords';
-import type { ViewUnit } from '../../src/sim/match';
+import type { ViewUnit } from '../../src/sim/view';
 import { HEADING_STEPS } from '../../src/sim/unit';
 import { FULL_TRAIT_RANGES, fixtureType } from '../fixtures/registry';
 

@@ -58,9 +58,9 @@ describe('Match skeleton', () => {
     const match = createMatch(fixtureRegistry, level(['..'], 2), { factions }, 0);
     match.step();
     expect([0, 1, 2].map((id) => match.factionView(id))).toEqual([
-      { tick: 1, factionId: 0 },
-      { tick: 1, factionId: 1 },
-      { tick: 1, factionId: 2 },
+      { tick: 1, factionId: 0, ownUnits: [], visibleOthers: [] },
+      { tick: 1, factionId: 1, ownUnits: [], visibleOthers: [] },
+      { tick: 1, factionId: 2, ownUnits: [], visibleOthers: [] },
     ]);
   });
 

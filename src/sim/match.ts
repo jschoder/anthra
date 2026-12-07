@@ -1,3 +1,4 @@
+import { type BehaviourResult, validateResult } from './behaviour';
 import { hitsBlocking, unitsOverlap } from './collision';
 import { type FactionId, type MatchConfig, validateConfig } from './config';
 import type { Faction } from './faction';
@@ -7,6 +8,7 @@ import type { Level } from './level';
 import { rollTraits } from './traits';
 import { type Unit, type Units, createUnits } from './unit';
 import { type UnitTypeRegistry, validateRegistry } from './unitType';
+import { type FactionView, type ViewUnit, behaviourView, buildFactionView, viewUnit } from './view';
 
 export type Tick = number;
 
@@ -22,21 +24,12 @@ export type PlayerInput = never;
 /** Each faction's inputs for one Tick, in (arrival or index) order. */
 export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
 
-/** A unit as a view shows it: plus `maxHealth`, an Observable field computed from its owner's Tech state ([29]). */
-export type ViewUnit = Unit & { readonly maxHealth: number };
-
 /** The unfiltered view of the whole Match: pure data, owned by no Player. */
 export interface ObserverView {
   readonly tick: Tick;
   readonly grid: PackedGrid;
   /** Every unit with every field, in ascending UnitId. */
   readonly units: readonly ViewUnit[];
-}
-
-/** Everything one Faction may know: pure data. Its fog-filtered content arrives with ticket 11. */
-export interface FactionView {
-  readonly tick: Tick;
-  readonly factionId: FactionId;
 }
 
 export interface Match {
@@ -49,6 +42,17 @@ export interface Match {
   stateHash(): number;
 }
 
+/** A Match's whole state: plain serialisable data. */
+export interface SimState {
+  readonly seed: number;
+  /** The Tick last run (0 before the first), or the one running during `step`. */
+  tick: Tick;
+  readonly grid: Grid;
+  /** Indexed by FactionId: Neutral (0), then the player factions. */
+  readonly factions: readonly Faction[];
+  readonly units: Units;
+}
+
 export function createMatch(
   registry: UnitTypeRegistry,
   level: Level,
@@ -58,31 +62,37 @@ export function createMatch(
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffff_ffff) throw new Error(`seed must be a uint32, got ${seed}`);
   validateConfig(config, level.playerFactions);
   validateRegistry(registry);
-  let tick: Tick = 0;
-  const grid = copyGrid(level.grid);
-  const factions: Faction[] = level.startingState.map(({ tech, doctrine }, id) => ({
-    id,
-    tech: structuredClone(tech),
-    doctrine: structuredClone(doctrine),
-  }));
-  const units = placeUnits(registry, level, grid, factions, seed);
+  const state = loadSimState(registry, level, seed);
+  const { grid, factions, units } = state;
   return {
-    step: () => ++tick,
+    step() {
+      state.tick++;
+      // Inputs: ticket 16.
+      // Recruitment: ticket 17.
+      const results = runBehaviours(registry, state);
+      commit(results);
+      // Effects: tickets 15, 18 and 19.
+      // Pathing: ticket 14.
+      // Movement: ticket 08.
+      // Deaths: ticket 15.
+      // Terrain memory refresh: ticket 11.
+      return state.tick;
+    },
     factionView(factionId) {
       if (!Number.isInteger(factionId) || factionId < 0 || factionId > level.playerFactions) {
         throw new Error(`factionView: no faction ${factionId} in this Match`);
       }
-      return { tick, factionId };
+      return buildFactionView(registry, state, factionId);
     },
     observerView: () => ({
-      tick,
+      tick: state.tick,
       grid: packGrid(grid),
-      units: [...units.byId.values()].map((u) => ({ ...structuredClone(u), maxHealth: registry[u.typeId]!.maxHealth(factions[u.factionId]!) })),
+      units: [...units.byId.values()].map((u) => viewUnit(registry, factions, u)),
     }),
     stateHash() {
       const hasher = createHasher();
       hasher.int(seed);
-      hasher.int(tick);
+      hasher.int(state.tick);
       hasher.int(level.playerFactions);
       hasher.int(grid.width);
       hasher.int(grid.depth);
@@ -92,6 +102,40 @@ export function createMatch(
       return hasher.digest();
     },
   };
+}
+
+/** A Match's state at Tick 0: the Level's Grid, its factions' starting state, then its units ([46]). */
+export function loadSimState(registry: UnitTypeRegistry, level: Level, seed: number): SimState {
+  const grid = copyGrid(level.grid);
+  const factions: Faction[] = level.startingState.map(({ tech, doctrine }, id) => ({
+    id,
+    tech: structuredClone(tech),
+    doctrine: structuredClone(doctrine),
+  }));
+  return { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed) };
+}
+
+/**
+ * The Behaviours phase: each unit's Behaviour, in ascending UnitId, on its faction's view built from the
+ * state at the start of the phase. Nothing changes until every Behaviour has run, so no result depends on order ([22]).
+ */
+function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [Unit, BehaviourResult])[] {
+  const views = state.factions.map((f) => buildFactionView(registry, state, f.id));
+  const ownCopies = new Map(views.flatMap((view) => view.ownUnits.map((u) => [u.id, u] as const)));
+  return [...state.units.byId.values()].map((unit) => {
+    const type = registry[unit.typeId]!;
+    const result = type.behavior.update(ownCopies.get(unit.id)!, behaviourView(views[unit.factionId]!, state.seed, unit.id));
+    const context = { registry, type, bounds: state.grid, lastUnitId: state.units.lastId };
+    return [unit, validateResult(result, context, `unit ${unit.id}'s result`)] as const;
+  });
+}
+
+/**
+ * Commit: applies every result at once. A state is copied in, so no Behaviour keeps a handle on sim state.
+ * The other fields take effect with the tickets that build them.
+ */
+function commit(results: readonly (readonly [Unit, BehaviourResult])[]): void {
+  for (const [unit, result] of results) if (result.state !== undefined) unit.state = structuredClone(result.state);
 }
 
 /**

@@ -1,5 +1,5 @@
 import { SUB_UNITS } from '../sim/coords';
-import type { ViewUnit } from '../sim/match';
+import type { ViewUnit } from '../sim/view';
 import { HEADING_STEPS } from '../sim/unit';
 import type { UnitType } from '../sim/unitType';
 import type { FactionColours, Rgb } from './factionColour';

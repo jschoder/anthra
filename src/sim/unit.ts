@@ -35,6 +35,8 @@ export interface Unit {
 /** SimCore's unit container: one Map, so insertion order is ascending UnitId, which is processing order ([30]). */
 export interface Units {
   readonly byId: ReadonlyMap<UnitId, Unit>;
+  /** The highest UnitId ever assigned (0 before the first), so ids above it name no unit, past or present. */
+  readonly lastId: UnitId;
   /** Throws unless `unit.id` is greater than every id inserted before. */
   insert(unit: Unit): void;
 }
@@ -44,6 +46,9 @@ export function createUnits(): Units {
   let lastId: UnitId = 0;
   return {
     byId,
+    get lastId() {
+      return lastId;
+    },
     insert(unit) {
       if (!(unit.id > lastId)) throw new Error(`units: UnitId ${unit.id} must be greater than the last inserted id ${lastId}`);
       lastId = unit.id;

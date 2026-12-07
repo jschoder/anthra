@@ -1,3 +1,4 @@
+import type { Behaviour } from './behaviour';
 import type { Faction } from './faction';
 import { MAX_STEP, PROBE_STEP, alignOk, checkStepBounds } from './movement';
 import { TRAIT_MAX, TRAIT_NAMES, type TraitRanges } from './traits';
@@ -15,13 +16,15 @@ export interface UnitType {
   readonly weight: number;
   /** Whole cells ≥ 0. */
   sightRange(unit: Unit, faction: Faction): number;
+  /** Shared by every unit of the type, and stateless ([22]). */
+  readonly behavior: Behaviour;
   /** Pure in the faction's Tech state (ADR 0005). */
   maxHealth(faction: Faction): number;
   /** The UnitState a new unit starts with. */
   initialState(): UnitState;
   /** Where Spawn rolls each trait (ADR 0016). */
   readonly traitRanges: TraitRanges;
-  // Extension point: `maxSpeed` arrives with movement (ticket 08), `behavior` with the Behaviour pipeline (ticket 07).
+  // Extension point: `maxSpeed` arrives with movement (ticket 08).
 }
 
 /** Keyed by a string-valued `UnitTypeId` enum per registry. Injected into `createMatch`, never imported by SimCore (ADR 0013). */

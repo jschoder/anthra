@@ -1,4 +1,8 @@
 import { type Level, loadLevel } from '../../src/sim/level';
+import { type SimState, type Tick, loadSimState } from '../../src/sim/match';
+import type { UnitId } from '../../src/sim/unit';
+import type { UnitTypeRegistry } from '../../src/sim/unitType';
+import { type BehaviourView, type ViewUnit, behaviourView, buildFactionView } from '../../src/sim/view';
 
 const HEIGHTS: Record<string, number> = { '.': 0, '#': 1 };
 
@@ -25,4 +29,20 @@ export function levelJson(rows: string[], playerFactions = 0, units: unknown[] =
 /** A Level from grid strings (see `levelJson`), loaded through the real loader. */
 export function level(rows: string[], playerFactions = 0, units: unknown[] = []): Level {
   return loadLevel(levelJson(rows, playerFactions, units));
+}
+
+/** A Match's Tick-0 state from grid strings and Level `units` entries (see `levelJson`), loaded as `createMatch` loads it. */
+export function world(registry: UnitTypeRegistry, rows: string[], playerFactions = 0, units: unknown[] = [], seed = 0): SimState {
+  return loadSimState(registry, level(rows, playerFactions, units), seed);
+}
+
+/** What the engine hands unit `id`'s Behaviour in Tick `tick` of `state`: its entry in its faction's view, and its Behaviour view. */
+export function behaviourInputs(
+  registry: UnitTypeRegistry,
+  state: SimState,
+  id: UnitId,
+  tick: Tick = state.tick + 1,
+): { unit: ViewUnit; view: BehaviourView } {
+  const view = buildFactionView(registry, { ...state, tick }, state.units.byId.get(id)!.factionId);
+  return { unit: view.ownUnits.find((u) => u.id === id)!, view: behaviourView(view, state.seed, id) };
 }

@@ -6,12 +6,12 @@ import type { Replay } from '../../src/harness/replay';
 import type { AiBinding, FactionId } from '../../src/sim/config';
 import { loadLevel } from '../../src/sim/level';
 import {
-  type FactionView,
   HASH_INTERVAL,
   type ObserverView,
   type PlayerInput,
   createMatch,
 } from '../../src/sim/match';
+import type { FactionView } from '../../src/sim/view';
 import { FixtureAiId, fixtureAiPlayers } from '../fixtures/aiPlayers';
 import { fixtureRegistries, fixtureRegistry } from '../fixtures/registry';
 import { levelJson } from '../fixtures/world';

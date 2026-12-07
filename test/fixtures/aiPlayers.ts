@@ -1,6 +1,6 @@
 import type { AiPlayerFactory, AiPlayerRegistry } from '../../src/ai/player';
 import { idle } from '../../src/game/registries';
-import type { FactionView } from '../../src/sim/match';
+import type { FactionView } from '../../src/sim/view';
 
 /** Fixture AI Player ids, separate from the game's `AiPlayerId`. */
 export enum FixtureAiId {

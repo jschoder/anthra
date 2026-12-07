@@ -1,6 +1,7 @@
 import type { FactionId } from '../sim/config';
 import { createHasher } from '../sim/hash';
-import type { FactionView, PlayerInput } from '../sim/match';
+import type { PlayerInput } from '../sim/match';
+import type { FactionView } from '../sim/view';
 
 /**
  * An AI Player: answers its Faction view with Player inputs, optionally as a Promise.

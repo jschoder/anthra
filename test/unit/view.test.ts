@@ -2,8 +2,9 @@ import { describe, expect, test } from 'vitest';
 import { cell } from '../../src/sim/coords';
 import { cellAt, packedCellAt } from '../../src/sim/grid';
 import { createMatch } from '../../src/sim/match';
+import { buildFactionView } from '../../src/sim/view';
 import { FixtureUnitTypeId, fixtureRegistry } from '../fixtures/registry';
-import { level } from '../fixtures/world';
+import { level, world } from '../fixtures/world';
 
 const twoFactions = () => {
   const factions = [1, 2].map((id) => ({ id, player: { ai: 'Idle' } }));
@@ -45,5 +46,38 @@ describe('views as pure data', () => {
       }
     }
     expect(packedCellAt(grid, cell(-1, 0)).height).toBe(1);
+  });
+});
+
+describe('view construction', () => {
+  const at = (factionId: number, x: number, z: number, heading = 0) => ({ typeId: FixtureUnitTypeId.Counter, factionId, position: { x, z }, heading });
+  const scene = () => world(fixtureRegistry, ['...', '...'], 2, [at(1, 500, 500, 7), at(2, 500, 1500, 9), at(0, 1500, 500), at(1, 1500, 1500)]);
+
+  test("a Faction view holds its own units with every field and their maxHealth, in ascending UnitId", () => {
+    const state = scene();
+    const unit = (id: number) => state.units.byId.get(id)!;
+    expect(buildFactionView(fixtureRegistry, state, 1).ownUnits).toEqual([
+      { ...unit(1), maxHealth: 100 },
+      { ...unit(4), maxHealth: 100 },
+    ]);
+    expect(buildFactionView(fixtureRegistry, state, 0).ownUnits).toEqual([{ ...unit(3), maxHealth: 100 }]);
+  });
+
+  test("a Faction view holds other factions' units with their Observable fields only, in ascending UnitId", () => {
+    const view = buildFactionView(fixtureRegistry, scene(), 1);
+    expect(view.visibleOthers).toEqual([
+      { id: 2, typeId: 'Counter', factionId: 2, position: { x: 500, z: 1500 }, heading: 9, health: 100, maxHealth: 100 },
+      { id: 3, typeId: 'Counter', factionId: 0, position: { x: 1500, z: 500 }, heading: 0, health: 100, maxHealth: 100 },
+    ]);
+  });
+
+  test('a Faction view is a snapshot: changing it leaves the state unchanged', () => {
+    const state = scene();
+    const before = structuredClone([...state.units.byId.values()]);
+    const view = buildFactionView(fixtureRegistry, state, 1);
+    (view.ownUnits[0]!.state as Record<string, unknown>).count = 5;
+    (view.ownUnits[0]!.traits as Record<string, number>).courage = -1;
+    (view.visibleOthers[0]!.position as { x: number }).x = 0;
+    expect([...state.units.byId.values()]).toEqual(before);
   });
 });
