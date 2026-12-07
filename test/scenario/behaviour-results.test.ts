@@ -25,10 +25,11 @@ const traits = { courage: 0, sociability: TRAIT_MAX, loyalty: 7, charisma: 500 }
 const spawn = { kind: 'spawn', typeId: FixtureUnitTypeId.Blocker, position: { x: 500, z: 1500 } };
 
 describe('BehaviourResult validation', () => {
-  test('a result with every field well-formed passes, and for now commits only its state', () => {
+  test('a result with every field well-formed passes, and for now commits only its state and moveIntent', () => {
+    const moveIntent = { target: { i: -3, j: 99 }, style: { fogCost: 1000, dangerCost: 3, crowdCost: 2 }, fitRadius: MAX_RADIUS };
     const match = matchReturning({
       state: { count: 4, tag: 'b' },
-      moveIntent: { target: { i: -3, j: 99 }, style: { fogCost: 1000, dangerCost: 3, crowdCost: 2 }, fitRadius: MAX_RADIUS },
+      moveIntent,
       leaveFlag: true,
       completeFlag: true,
       convertToNeutral: true,
@@ -44,7 +45,11 @@ describe('BehaviourResult validation', () => {
     });
     const before = match.observerView().units;
     match.step();
-    expect(match.observerView().units).toEqual([{ ...before[0], state: { count: 4, tag: 'b' } }, before[1]]);
+    const after = match.observerView().units;
+    // Heading, Position and speed are the Movement phase's to change.
+    const { heading, position, speed } = after[0]!;
+    const committed = { state: { count: 4, tag: 'b' }, moveIntent, path: [moveIntent.target] };
+    expect(after).toEqual([{ ...before[0], heading, position, speed, ...committed }, before[1]]);
   });
 
   test("a committed state is a copy: changing the returned object afterwards leaves the Match's state unchanged", () => {

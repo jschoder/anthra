@@ -66,8 +66,8 @@ describe('view construction', () => {
   test("a Faction view holds other factions' units with their Observable fields only, in ascending UnitId", () => {
     const view = buildFactionView(fixtureRegistry, scene(), 1);
     expect(view.visibleOthers).toEqual([
-      { id: 2, typeId: 'Counter', factionId: 2, position: { x: 500, z: 1500 }, heading: 9, health: 100, maxHealth: 100 },
-      { id: 3, typeId: 'Counter', factionId: 0, position: { x: 1500, z: 500 }, heading: 0, health: 100, maxHealth: 100 },
+      { id: 2, typeId: 'Counter', factionId: 2, position: { x: 500, z: 1500 }, heading: 9, speed: 0, health: 100, maxHealth: 100 },
+      { id: 3, typeId: 'Counter', factionId: 0, position: { x: 1500, z: 500 }, heading: 0, speed: 0, health: 100, maxHealth: 100 },
     ]);
   });
 

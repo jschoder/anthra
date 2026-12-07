@@ -5,6 +5,7 @@ import type { Faction } from './faction';
 import { type Grid, type PackedGrid, copyGrid, packGrid } from './grid';
 import { createHasher } from './hash';
 import type { Level } from './level';
+import { moveUnits } from './movement';
 import { rollTraits } from './traits';
 import { type Unit, type Units, createUnits } from './unit';
 import { type UnitTypeRegistry, validateRegistry } from './unitType';
@@ -73,7 +74,7 @@ export function createMatch(
       commit(results);
       // Effects: tickets 15, 18 and 19.
       // Pathing: ticket 14.
-      // Movement: ticket 08.
+      moveUnits(registry, state);
       // Deaths: ticket 15.
       // Terrain memory refresh: ticket 11.
       return state.tick;
@@ -131,11 +132,19 @@ function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [
 }
 
 /**
- * Commit: applies every result at once. A state is copied in, so no Behaviour keeps a handle on sim state.
- * The other fields take effect with the tickets that build them.
+ * Commit: applies every result at once. A state and an intent are copied in, so no Behaviour keeps a handle on
+ * sim state. Any intent written, null (a cancel) included, empties `moveOutcome`; until Pathing (ticket 14) the
+ * Path is the target cell alone. The other fields take effect with the tickets that build them.
  */
 function commit(results: readonly (readonly [Unit, BehaviourResult])[]): void {
-  for (const [unit, result] of results) if (result.state !== undefined) unit.state = structuredClone(result.state);
+  for (const [unit, result] of results) {
+    if (result.state !== undefined) unit.state = structuredClone(result.state);
+    if (result.moveIntent !== undefined) {
+      unit.moveIntent = structuredClone(result.moveIntent);
+      unit.moveOutcome = null;
+      unit.path = unit.moveIntent ? [unit.moveIntent.target] : [];
+    }
+  }
 }
 
 /**
@@ -166,6 +175,10 @@ function placeUnits(registry: UnitTypeRegistry, level: Level, grid: Grid, factio
       traits: rollTraits(type.traitRanges, seed, id),
       flagAssignment: null,
       state: type.initialState(),
+      moveIntent: null,
+      moveOutcome: null,
+      speed: 0,
+      path: [],
     });
   });
   return units;

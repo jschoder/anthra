@@ -1,6 +1,12 @@
+import { QUARTER_TURN, bearing, displacement, turnDelta } from './angle';
+import { cellOf, centerOf, position } from './coords';
+import type { Faction } from './faction';
+import type { SimState } from './match';
+import { HEADING_STEPS, MoveOutcome, type Unit } from './unit';
+import type { UnitType, UnitTypeRegistry } from './unitType';
+
 /**
  * Movement constants (ADR 0007, 0008). Values are tuning: the load asserts below are the contract.
- * Movement itself arrives with ticket 08.
  */
 
 /** The global cap on any unit's step, in sub-units per Tick (ADR 0008). */
@@ -12,12 +18,39 @@ export const PROBE_STEP = MAX_STEP;
 /** `accel = max(1, ACCEL_K / weight)`, in sub-units per Tick² ([19]). */
 export const ACCEL_K = 250;
 
+/** `decel = max(1, DECEL_K / weight)`, in sub-units per Tick² ([19]). */
+export const DECEL_K = 500;
+
+/** `turnRate = max(1, TURN_K / weight)`, in Heading steps per Tick ([19]). */
+export const TURN_K = 4096;
+
+/** `stopTurnAngle = clamp(STOP_K / weight, 1, QUARTER_TURN)`, in Heading steps ([19]). */
+export const STOP_K = 4 * TURN_K;
+
 /** The margin (> 1) by which one `accel` step must fit in a 1-wide gap's slack ([34]). */
 export const ALIGN_SAFETY = 2;
 
 /** A UnitType's acceleration, from its weight ([19]). */
 export function accel(weight: number): number {
   return Math.max(1, Math.floor(ACCEL_K / weight));
+}
+
+/** A UnitType's braking, from its weight ([19]). */
+export function decel(weight: number): number {
+  return Math.max(1, Math.floor(DECEL_K / weight));
+}
+
+/** A UnitType's largest turn per Tick, from its weight ([19]). */
+export function turnRate(weight: number): number {
+  return Math.max(1, Math.floor(TURN_K / weight));
+}
+
+/**
+ * The Heading delta at which a UnitType's turn limit reaches speed 0, from its weight ([19]). Capped at a
+ * quarter turn, not [19]'s half turn: past 90° a unit could keep circling its target (ticket 08).
+ */
+export function stopTurnAngle(weight: number): number {
+  return Math.min(QUARTER_TURN, Math.max(1, Math.floor(STOP_K / weight)));
 }
 
 /** A unit of this radius and weight can align within a 1-wide gap ([34]): `accel · ALIGN_SAFETY ≤ 500 − radius`. */
@@ -31,4 +64,73 @@ export function checkStepBounds(maxStep: number, probeStep: number, minRadius: n
     throw new Error(`unitTypes: MAX_STEP + 1 (${maxStep + 1}) must be below twice the smallest collisionRadius (${minRadius})`);
   }
   if (!(probeStep <= maxStep)) throw new Error(`PROBE_STEP (${probeStep}) must not exceed MAX_STEP (${maxStep})`);
+}
+
+/**
+ * The Movement phase ([19], ADR 0007): each unit, in ascending UnitId, steers toward the centre of its Path's next
+ * Cell, moving along its Heading while it turns. Without an intent it coasts to a stop. It stops `Arrived` at speed 0
+ * inside its target cell. Collision arrives with ticket 10.
+ */
+export function moveUnits(registry: UnitTypeRegistry, state: SimState): void {
+  for (const unit of state.units.byId.values()) moveUnit(registry[unit.typeId]!, unit, state.factions[unit.factionId]!);
+}
+
+function moveUnit(type: UnitType, unit: Unit, faction: Faction): void {
+  const { weight } = type;
+  let desired = 0;
+  if (unit.moveIntent) {
+    const goal = centerOf(unit.path[0]!);
+    const dx = goal.x - unit.position.x;
+    const dz = goal.z - unit.position.z;
+    // At the steering point itself there is no bearing: keep the Heading.
+    const delta = dx === 0 && dz === 0 ? 0 : turnDelta(unit.heading, bearing(dx, dz));
+    const rate = turnRate(weight);
+    unit.heading = (unit.heading + Math.max(-rate, Math.min(rate, delta))) & (HEADING_STEPS - 1);
+    const cap = Math.min(maxSpeed(type, unit, faction), MAX_STEP);
+    desired = Math.min(brakingLimit(dx * dx + dz * dz, decel(weight), cap), turnLimit(Math.abs(delta), cap, stopTurnAngle(weight)));
+  }
+  unit.speed = unit.speed < desired ? Math.min(desired, unit.speed + accel(weight)) : Math.max(desired, unit.speed - decel(weight));
+  const { dx, dz } = displacement(unit.speed, unit.heading);
+  unit.position = position(unit.position.x + dx, unit.position.z + dz);
+  const target = unit.moveIntent?.target;
+  const here = cellOf(unit.position);
+  if (target && unit.speed === 0 && here.i === target.i && here.j === target.j) {
+    unit.moveIntent = null;
+    unit.path = [];
+    unit.moveOutcome = MoveOutcome.Arrived;
+  }
+}
+
+/** The type's `maxSpeed` for `unit`; throws unless it is an integer ≥ 0. */
+function maxSpeed(type: UnitType, unit: Unit, faction: Faction): number {
+  const value = type.maxSpeed(unit, faction);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`unitTypes.${type.id}.maxSpeed: expected an integer ≥ 0, got ${value}`);
+  return value;
+}
+
+/**
+ * How far a unit moving at `speed` travels before it stands still, slowing by `braking` each Tick: this Tick's step
+ * included, so `speed + (speed − braking) + …` over its positive terms.
+ */
+function stoppingDistance(speed: number, braking: number): number {
+  const ticks = Math.ceil(speed / braking);
+  return ticks * speed - (braking * ticks * (ticks - 1)) / 2;
+}
+
+/** The highest speed up to `cap` that can still stop within distance √`distSq` ([19]); squares, so no square root. */
+function brakingLimit(distSq: number, braking: number, cap: number): number {
+  let low = 0;
+  let high = cap;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const stop = stoppingDistance(mid, braking);
+    if (stop * stop <= distSq) low = mid;
+    else high = mid - 1;
+  }
+  return low;
+}
+
+/** `cap` at a straight-ahead target, falling linearly to 0 at `stopAngle` and beyond ([19]): a sharp turn brakes. */
+function turnLimit(absDelta: number, cap: number, stopAngle: number): number {
+  return absDelta >= stopAngle ? 0 : Math.floor((cap * (stopAngle - absDelta)) / stopAngle);
 }

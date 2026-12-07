@@ -14,6 +14,8 @@ export interface UnitType {
   readonly collisionRadius: number;
   /** An integer ≥ 1. Accel, decel, turnRate and stopTurnAngle derive from it as `K / weight` (ADR 0007). */
   readonly weight: number;
+  /** Sub-units per Tick, an integer ≥ 0 (0 = immobile): pure, derived, never stored ([19]). Capped at MAX_STEP. */
+  maxSpeed(unit: Unit, faction: Faction): number;
   /** Whole cells ≥ 0. */
   sightRange(unit: Unit, faction: Faction): number;
   /** Shared by every unit of the type, and stateless ([22]). */
@@ -24,7 +26,6 @@ export interface UnitType {
   initialState(): UnitState;
   /** Where Spawn rolls each trait (ADR 0016). */
   readonly traitRanges: TraitRanges;
-  // Extension point: `maxSpeed` arrives with movement (ticket 08).
 }
 
 /** Keyed by a string-valued `UnitTypeId` enum per registry. Injected into `createMatch`, never imported by SimCore (ADR 0013). */

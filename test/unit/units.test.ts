@@ -12,6 +12,10 @@ const unit = (id: UnitId): Unit => ({
   traits: { courage: 0, sociability: 0, loyalty: 0, charisma: 0 },
   flagAssignment: null,
   state: {},
+  moveIntent: null,
+  moveOutcome: null,
+  speed: 0,
+  path: [],
 });
 
 describe('unit container', () => {

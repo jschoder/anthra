@@ -8,8 +8,8 @@ import type { UnitTypeRegistry } from './unitType';
 /** A unit with every field, plus `maxHealth`, an Observable field computed from its owner's Tech state ([29]). */
 export type ViewUnit = Unit & { readonly maxHealth: number };
 
-/** What other factions see of a unit: its Observable fields ([29]). `speed` arrives with movement (ticket 08). */
-export type ObservableUnit = Pick<ViewUnit, 'id' | 'typeId' | 'factionId' | 'position' | 'heading' | 'health' | 'maxHealth'>;
+/** What other factions see of a unit: its Observable fields ([29]). */
+export type ObservableUnit = Pick<ViewUnit, 'id' | 'typeId' | 'factionId' | 'position' | 'heading' | 'speed' | 'health' | 'maxHealth'>;
 
 /** Everything one Faction may know: pure data, built only by `buildFactionView`. */
 export interface FactionView {
@@ -41,9 +41,9 @@ export function buildFactionView(registry: UnitTypeRegistry, state: SimState, fa
   const visibleOthers: ObservableUnit[] = [];
   for (const unit of state.units.byId.values()) {
     const copy = viewUnit(registry, state.factions, unit);
-    const { id, typeId, factionId: owner, position, heading, health, maxHealth } = copy;
+    const { id, typeId, factionId: owner, position, heading, speed, health, maxHealth } = copy;
     if (owner === factionId) ownUnits.push(copy);
-    else visibleOthers.push({ id, typeId, factionId: owner, position, heading, health, maxHealth });
+    else visibleOthers.push({ id, typeId, factionId: owner, position, heading, speed, health, maxHealth });
   }
   return { tick: state.tick, factionId, ownUnits, visibleOthers };
 }

@@ -1,5 +1,6 @@
+import type { MoveIntent } from './behaviour';
 import type { FactionId } from './config';
-import type { Position } from './coords';
+import type { Cell, Position } from './coords';
 import type { Traits } from './traits';
 
 /** Assigned at Spawn from 1 up, never reused. */
@@ -17,7 +18,13 @@ export type Heading = number;
 /** A UnitType's own mutable record. Plain data under the value rule ([18]). */
 export type UnitState = { readonly [field: string]: unknown };
 
-/** A unit: plain serialisable data ([18]). Movement fields arrive with tickets 08 and 14. */
+/** How a MoveIntent ended ([19]). Set by the engine; empty while an intent is active or after a cancel. */
+export enum MoveOutcome {
+  Arrived = 'Arrived',
+  Unreachable = 'Unreachable',
+}
+
+/** A unit: plain serialisable data ([18]). `blockedTicks` and `repathPending` arrive with tickets 10 and 14. */
 export interface Unit {
   readonly id: UnitId;
   /** Changes only by Morph. */
@@ -30,6 +37,13 @@ export interface Unit {
   readonly traits: Traits;
   flagAssignment: FlagId | null;
   state: UnitState;
+  /** Set only by the unit's Behaviour, through its result; the engine clears it on arrival. */
+  moveIntent: MoveIntent | null;
+  moveOutcome: MoveOutcome | null;
+  /** Sub-units per Tick, ≥ 0. */
+  speed: number;
+  /** Waypoint Cells, the last one the target; empty without an intent. Until Pathing (ticket 14), the target alone. */
+  path: Cell[];
 }
 
 /** SimCore's unit container: one Map, so insertion order is ascending UnitId, which is processing order ([30]). */

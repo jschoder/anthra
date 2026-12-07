@@ -23,6 +23,10 @@ const viewUnit = (fields: Partial<ViewUnit> = {}): ViewUnit => ({
   traits: { courage: 0, sociability: 0, loyalty: 0, charisma: 0 },
   flagAssignment: null,
   state: {},
+  moveIntent: null,
+  moveOutcome: null,
+  speed: 0,
+  path: [],
   ...fields,
 });
 
