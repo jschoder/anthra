@@ -18,9 +18,23 @@ export const ZOOM_STEP = 1.1;
 export const PAN_SPEED = 0.8;
 /** Width of the screen-edge band that scrolls the view, in CSS px. */
 export const EDGE_SCROLL_PX = 8;
+/** How long one Q/E step takes. Chained steps play back to back. */
+export const ROTATE_DURATION_MS = 250;
+/** One Q/E step turns alpha by 90°: four Facings. */
+export const ROTATE_STEP = Math.PI / 2;
+/** The easing of one step: cubic ease-in/ease-out over progress 0..1. */
+export const ROTATE_EASE = (t: number): number => (t < 0.5 ? 4 * t ** 3 : 1 - 4 * (1 - t) ** 3);
+/**
+ * E's step: alpha grows, so the camera orbits counterclockwise seen from above and the world spins
+ * clockwise. Q is the mirror. Flip the sign to swap the keys.
+ */
+export const E_TURN: Turn = 1;
 
-/** A camera Facing, 0–3; Facing k is `alpha = CAMERA_INITIAL_ALPHA + k·π/2`. */
+/** A camera Facing, 0–3; Facing k is `alpha = CAMERA_INITIAL_ALPHA + k·ROTATE_STEP`. */
 export type Facing = number;
+
+/** One queued Q/E step, in Facings. */
+export type Turn = 1 | -1;
 
 export interface Target {
   readonly x: number;
@@ -47,8 +61,63 @@ export interface PanBounds {
   readonly maxZ: number;
 }
 
+/** The camera as the Player moves it. */
+export interface CameraState {
+  readonly target: Target;
+  readonly cellsVisible: number;
+  /** The settled Facing, or the one the step in flight is leaving. */
+  readonly facing: Facing;
+  /** Q/E steps not yet finished, oldest first: `turns[0]` is in flight. */
+  readonly turns: readonly Turn[];
+  /** Time into `turns[0]`, ms. */
+  readonly turnMs: number;
+}
+
+/** The Player's camera input over one frame. */
+export interface CameraInput {
+  readonly pan: PanDirection;
+  /** Mouse-wheel delta, px. */
+  readonly wheel: number;
+  /** Q/E key-downs, in press order. */
+  readonly turns: readonly Turn[];
+}
+
 export function alphaOf(facing: Facing): number {
-  return CAMERA_INITIAL_ALPHA + (facing * Math.PI) / 2;
+  return CAMERA_INITIAL_ALPHA + facing * ROTATE_STEP;
+}
+
+/** The camera's alpha now: the Facing, plus the eased part of the step in flight (always the short way). */
+export function cameraAlpha(state: CameraState): number {
+  const turn = state.turns[0] ?? 0;
+  return alphaOf(state.facing) + turn * ROTATE_STEP * ROTATE_EASE(state.turnMs / ROTATE_DURATION_MS);
+}
+
+/**
+ * One frame of camera movement. Each Q/E press is its own eased step, played after the ones before
+ * it. Pan is frozen while a step is in flight, so the pan clamp only ever sees a settled Facing.
+ */
+export function updateCamera(
+  state: CameraState,
+  input: CameraInput,
+  dtMs: number,
+  map: { readonly width: number; readonly depth: number },
+  aspect: number,
+): CameraState {
+  const cellsVisible = zoomBy(state.cellsVisible, input.wheel);
+  let { facing, turns, turnMs } = state;
+  turnMs = turns.length > 0 ? turnMs + dtMs : 0;
+  // A step that lands hands its leftover time to the next one.
+  while (turns.length > 0 && turnMs >= ROTATE_DURATION_MS) {
+    facing = (facing + turns[0]! + 4) % 4;
+    turns = turns.slice(1);
+    turnMs = turns.length > 0 ? turnMs - ROTATE_DURATION_MS : 0;
+  }
+  turns = [...turns, ...input.turns];
+  const distance = (PAN_SPEED * cellsVisible * dtMs) / 1000;
+  const turning = state.turns.length > 0 || turns.length > 0;
+  const target = turning ? state.target : pan(state.target, input.pan, distance, facing);
+  // Clamped every frame, so a zoom or a resize that moves the bounds pulls the target back in.
+  return { cellsVisible, facing, turns, turnMs, target: clampTarget(target, panBounds(map.width, map.depth, cellsVisible, aspect, facing)) };
 }
 
 /** The horizontal extent is the zoom; the vertical one follows the aspect ratio (width / height). */

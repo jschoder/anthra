@@ -1,14 +1,22 @@
 import { fc, test } from '@fast-check/vitest';
 import { describe, expect } from 'vitest';
 import {
+  type CameraInput,
+  type CameraState,
+  E_TURN,
   ISOMETRIC_TILT_BETA,
+  ROTATE_DURATION_MS,
+  type Turn,
+  ZOOM_DEFAULT,
   ZOOM_MAX,
   ZOOM_MIN,
   alphaOf,
+  cameraAlpha,
   clampTarget,
   orthoExtent,
   pan,
   panBounds,
+  updateCamera,
   zoomBy,
 } from '../../src/renderer/camera';
 import { BLOCK_HEIGHT } from '../../src/renderer/terrain';
@@ -147,5 +155,119 @@ describe('camera framing', () => {
   test('a diagonal pan moves the same distance as a straight one', () => {
     const moved = pan({ x: 0, z: 0 }, { right: 1, up: 1 }, 2, 0);
     expect(Math.hypot(moved.x, moved.z)).toBeCloseTo(2, 9);
+  });
+});
+
+const MAP = { width: 96, depth: 80 };
+const ASPECT = 16 / 9;
+const D = ROTATE_DURATION_MS;
+const Q_TURN = -E_TURN as Turn;
+const at = (facing: number): CameraState => ({ target: { x: 48, z: 40 }, cellsVisible: ZOOM_DEFAULT, facing, turns: [], turnMs: 0 });
+/** One frame `dtMs` long; input not given is idle. */
+const frame = (state: CameraState, dtMs: number, input: Partial<CameraInput> = {}) =>
+  updateCamera(state, { pan: { right: 0, up: 0 }, wheel: 0, turns: [], ...input }, dtMs, MAP, ASPECT);
+const press = (state: CameraState, ...turns: Turn[]) => frame(state, 0, { turns });
+/** a − b, wrapped into (−π, π]. */
+const angleBetween = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+
+describe('camera rotation', () => {
+  describe('T16.1 a Q/E step changes the Facing by ±1 mod 4 and turns alpha the short ±90° way', () => {
+    const next = new Map<Turn, number[]>([
+      [1, [1, 2, 3, 0]],
+      [-1, [3, 0, 1, 2]],
+    ]);
+    for (const [turn, after] of next) {
+      for (const facing of FACINGS) {
+        test(`Facing ${facing}, step ${turn} → Facing ${after[facing]}`, () => {
+          const pressed = press(at(facing), turn);
+          const from = alphaOf(facing);
+          expect(pressed.facing).toBe(facing);
+          expect(cameraAlpha(pressed)).toBeCloseTo(from, 12);
+          let previous = from;
+          for (let k = 1; k < 10; k++) {
+            const during = frame(pressed, (k * D) / 10);
+            expect(during.facing).toBe(facing);
+            const alpha = cameraAlpha(during);
+            expect((alpha - previous) * turn).toBeGreaterThan(0);
+            previous = alpha;
+          }
+          const almost = cameraAlpha(frame(pressed, D - 1e-6));
+          expect(almost - from).toBeCloseTo((turn * Math.PI) / 2, 6);
+          const landed = frame(pressed, D);
+          expect(landed.facing).toBe(after[facing]);
+          expect(landed.turns).toEqual([]);
+          expect(angleBetween(cameraAlpha(landed), almost)).toBeCloseTo(0, 6);
+        });
+      }
+    }
+  });
+
+  test('T16.2 two presses within one step reach two Facings away as two chained steps', () => {
+    const once = frame(press(at(0), E_TURN), D / 3);
+    const twice = frame(press(at(0), E_TURN), D / 3, { turns: [E_TURN] });
+    // The second press neither re-plans the step in flight nor is dropped.
+    expect(cameraAlpha(frame(twice, D / 6))).toBe(cameraAlpha(frame(once, D / 6)));
+    const landed = frame(twice, (2 * D) / 3);
+    expect(landed.facing).toBe(1);
+    expect(cameraAlpha(landed)).toBeCloseTo(alphaOf(1), 12); // settles at the middle Facing
+    expect(cameraAlpha(frame(landed, D / 2))).toBe(cameraAlpha(frame(press(at(1), E_TURN), D / 2)));
+    const done = frame(landed, D);
+    expect(done.facing).toBe(2);
+    expect(done.turns).toEqual([]);
+  });
+
+  test('a turn in the other direction queues as its own step, not cancelling the one in flight', () => {
+    const back = frame(press(at(0), E_TURN), D / 3, { turns: [Q_TURN] });
+    expect(frame(back, (2 * D) / 3).facing).toBe(1);
+    expect(frame(back, (5 * D) / 3).facing).toBe(0);
+  });
+
+  test('one long frame lands every step it covers, carrying the leftover time into the next', () => {
+    const queued = press(at(2), E_TURN, E_TURN, E_TURN);
+    const later = frame(queued, 2.5 * D);
+    expect(later.facing).toBe(0);
+    expect(cameraAlpha(later)).toBe(cameraAlpha(frame(press(at(0), E_TURN), D / 2)));
+  });
+
+  test('T16.3 pan input during a rotation is a no-op until the Facing settles', () => {
+    const right = { pan: { right: 1, up: 0 } };
+    let state = frame(at(0), D / 4, { ...right, turns: [E_TURN] });
+    expect(state.target).toEqual(at(0).target);
+    for (let k = 0; k < 3; k++) {
+      state = frame(state, D / 4, right);
+      expect(state.target).toEqual(at(0).target);
+    }
+    state = frame(state, D / 4, right); // lands
+    expect(state.turns).toEqual([]);
+    expect(state.target).toEqual(at(0).target);
+    const panned = frame(state, D / 4, right);
+    expect(panned.target).not.toEqual(at(0).target);
+  });
+
+  test('E spins the world clockwise on screen: what was screen-right ends screen-down; Q mirrors it', () => {
+    const target = { x: 48, z: 40 };
+    for (const facing of FACINGS) {
+      const p = pan(target, { right: 1, up: 0 }, 3, facing);
+      for (const [turn, down] of [[E_TURN, -1], [Q_TURN, 1]] as const) {
+        const landed = frame(press(at(facing), turn), D).facing;
+        const s = screenOf([p.x, 0, p.z], target, landed);
+        expect(s.x).toBeCloseTo(0, 9);
+        expect(Math.sign(s.y)).toBe(down);
+      }
+    }
+  });
+
+  test('T15.1 when a step lands at the map edge, the target is pulled into the new Facing\'s pan clamp', () => {
+    for (const facing of FACINGS) {
+      const b = panBounds(MAP.width, MAP.depth, ZOOM_DEFAULT, ASPECT, facing);
+      for (const corner of [{ x: b.minX, z: b.minZ }, { x: b.maxX, z: b.maxZ }, { x: b.minX, z: b.maxZ }, { x: b.maxX, z: b.minZ }]) {
+        for (const turn of [E_TURN, Q_TURN]) {
+          const pressed = press({ ...at(facing), target: corner }, turn);
+          expect(frame(pressed, D / 2).target).toEqual(corner); // the pivot holds during the step
+          const landed = frame(pressed, D);
+          expect(clampTarget(landed.target, panBounds(MAP.width, MAP.depth, ZOOM_DEFAULT, ASPECT, landed.facing))).toEqual(landed.target);
+        }
+      }
+    }
   });
 });

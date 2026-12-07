@@ -1,7 +1,7 @@
 import { Color3, Engine, Matrix, Vector3 } from '@babylonjs/core';
 import { afterEach, describe, expect, test } from 'vitest';
-import { type CameraState, VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene';
-import { panBounds } from '../../src/renderer/camera';
+import { VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene';
+import { type CameraState, groundAxes, panBounds } from '../../src/renderer/camera';
 import { BLOCK_HEIGHT, terrainAccessor } from '../../src/renderer/terrain';
 import { createTerrain } from '../../src/renderer/terrainMesh';
 import { packGrid } from '../../src/sim/grid';
@@ -22,7 +22,7 @@ async function render(rows: string[], camera: Partial<CameraState> = {}) {
   const { grid } = level(rows);
   const view = createScene(engine);
   const terrain = createTerrain(view.scene, grid.width, grid.depth, terrainAccessor(packGrid(grid)));
-  const state: CameraState = { target: { x: grid.width / 2, z: grid.depth / 2 }, cellsVisible: 16, facing: 0, ...camera };
+  const state: CameraState = { target: { x: grid.width / 2, z: grid.depth / 2 }, cellsVisible: 16, facing: 0, turns: [], turnMs: 0, ...camera };
   applyCamera(view.camera, state, W / H);
   await withTimeout(view.scene.whenReadyAsync(), 'terrain materials never became ready (shader compile error?)');
   view.scene.render();
@@ -35,7 +35,7 @@ async function render(rows: string[], camera: Partial<CameraState> = {}) {
     const k = ((H - 1 - Math.floor(p.y)) * W + Math.floor(p.x)) * 4;
     return [pixels[k]!, pixels[k + 1]!, pixels[k + 2]!];
   };
-  return { ...view, terrain, state, at, project };
+  return { ...view, terrain, state, at, project, pixels };
 }
 
 function withTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
@@ -94,25 +94,45 @@ describe('terrain in Chromium', () => {
     expect(closeTo(at(1.5, 0, 1.5), VOID_RGB)).toBe(false); // floor
   });
 
-  test('T15.1 with Babylon projecting: at the pan clamp, side rim corners touch the screen edge and the others stay on screen', async () => {
-    const [width, depth, zoom] = [40, 30, 16];
-    const b = panBounds(width, depth, zoom, W / H, 0);
-    const rows = Array.from({ length: width }, () => '.'.repeat(depth));
-    // At 4:3 the half ground depth exceeds the half width, so the left and right rim corners bind exactly.
-    const cases = [
-      { target: { x: b.minX, z: b.maxZ }, corner: [0, depth], edge: { x: 0 } },
-      { target: { x: b.maxX, z: b.minZ }, corner: [width, 0], edge: { x: W } },
-      { target: { x: b.minX, z: b.minZ }, corner: [0, 0] },
-      { target: { x: b.maxX, z: b.maxZ }, corner: [width, depth] },
-    ];
-    for (const { target, corner, edge } of cases) {
-      const { project } = await render(rows, { target, cellsVisible: zoom });
-      const p = project(corner[0]!, BLOCK_HEIGHT, corner[1]!);
-      expect(p.x).toBeGreaterThanOrEqual(-0.5);
-      expect(p.x).toBeLessThanOrEqual(W + 0.5);
-      expect(p.y).toBeGreaterThanOrEqual(-0.5);
-      expect(p.y).toBeLessThanOrEqual(H + 0.5);
-      if (edge) expect(p.x).toBeCloseTo(edge.x, 1);
+  for (const facing of [0, 1, 2, 3]) {
+    test(`T15.1 with Babylon projecting at Facing ${facing}: at the pan clamp, side rim corners touch the screen edge and the others stay on screen`, async () => {
+      const [width, depth, zoom] = [40, 30, 16];
+      const b = panBounds(width, depth, zoom, W / H, facing);
+      const rows = Array.from({ length: width }, () => '.'.repeat(depth));
+      const cases = [
+        { target: { x: b.minX, z: b.maxZ }, corner: [0, depth] },
+        { target: { x: b.maxX, z: b.minZ }, corner: [width, 0] },
+        { target: { x: b.minX, z: b.minZ }, corner: [0, 0] },
+        { target: { x: b.maxX, z: b.maxZ }, corner: [width, depth] },
+      ];
+      const { right } = groundAxes(facing);
+      for (const { target, corner } of cases) {
+        const { project } = await render(rows, { target, cellsVisible: zoom, facing });
+        const p = project(corner[0]!, BLOCK_HEIGHT, corner[1]!);
+        expect(p.x).toBeGreaterThanOrEqual(-0.5);
+        expect(p.x).toBeLessThanOrEqual(W + 0.5);
+        expect(p.y).toBeGreaterThanOrEqual(-0.5);
+        expect(p.y).toBeLessThanOrEqual(H + 0.5);
+        // At 4:3 the half ground depth exceeds the half width, so the rim corners out along the
+        // screen-right axis (±√2 along it from the map centre's diagonal) bind exactly, each on its side.
+        const along = Math.sign(corner[0]! - width / 2) * right.x + Math.sign(corner[1]! - depth / 2) * right.z;
+        if (Math.abs(along) > 1) expect(p.x).toBeCloseTo(along > 0 ? W : 0, 1);
+      }
+    });
+  }
+
+  test('the lights turn with the camera: a scene symmetric under 90° turns renders the same at every Facing', async () => {
+    const rows = Array.from({ length: 9 }, (_, i) => Array.from({ length: 9 }, (_, j) => (i === 4 && j === 4 ? '#' : '.')).join(''));
+    const shot = async (facing: number) => (await render(rows, { target: { x: 4.5, z: 4.5 }, facing })).pixels;
+    const reference = await shot(0);
+    for (const facing of [1, 2, 3]) {
+      const pixels = await shot(facing);
+      let differing = 0;
+      for (let k = 0; k < pixels.length; k += 4) {
+        if (!closeTo([pixels[k]!, pixels[k + 1]!, pixels[k + 2]!], [reference[k]!, reference[k + 1]!, reference[k + 2]!])) differing++;
+      }
+      // Only edge pixels may differ (rounding in the turned projection); unturned lights differ on ~750.
+      expect(differing, `pixels differing from Facing 0 at Facing ${facing}`).toBeLessThan(50);
     }
   });
 });

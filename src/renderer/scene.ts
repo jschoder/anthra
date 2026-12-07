@@ -1,5 +1,5 @@
 import { type AbstractEngine, ArcRotateCamera, Camera, Color3, Color4, DirectionalLight, HemisphericLight, Scene, Vector3 } from '@babylonjs/core';
-import { CAMERA_RADIUS, type Facing, ISOMETRIC_TILT_BETA, type Target, alphaOf, groundAxes, orthoExtent } from './camera';
+import { CAMERA_INITIAL_ALPHA, CAMERA_RADIUS, type CameraState, ISOMETRIC_TILT_BETA, alphaOf, cameraAlpha, orthoExtent } from './camera';
 
 /** What is drawn where nothing is: unexplored cells and off-map. */
 export const VOID_COLOUR = '#141518';
@@ -10,17 +10,10 @@ const HEMI_GROUND_COLOUR = '#1a1b1f';
 const HEMI_INTENSITY = 0.42;
 const SUN_INTENSITY = 0.55;
 const SUN_ELEVATION_DEG = 35;
-/** The sun's direction at Facing 0. Turning it with the Facing arrives with rotation (04) and shadows (06). */
+/** The sun's direction at Facing 0. It turns with the camera, so every Facing is lit alike. */
 const SUN_DIRECTION_DEG = 195;
 /** A horizontal light from screen-left, so the two visible block faces read apart. */
 const SIDE_INTENSITY = 0.1;
-
-/** The camera as the Player moves it. */
-export interface CameraState {
-  readonly target: Target;
-  readonly cellsVisible: number;
-  readonly facing: Facing;
-}
 
 export interface RenderScene {
   readonly scene: Scene;
@@ -46,18 +39,24 @@ export function createScene(engine: AbstractEngine): RenderScene {
   hemi.groundColor = Color3.FromHexString(HEMI_GROUND_COLOUR);
   hemi.specular = Color3.Black();
 
-  const azimuth = (SUN_DIRECTION_DEG * Math.PI) / 180;
-  const elevation = (SUN_ELEVATION_DEG * Math.PI) / 180;
-  const sunDirection = new Vector3(Math.cos(azimuth) * Math.cos(elevation), -Math.sin(elevation), Math.sin(azimuth) * Math.cos(elevation));
-  const sun = new DirectionalLight('sun', sunDirection, scene);
+  const sun = new DirectionalLight('sun', Vector3.Down(), scene);
   sun.intensity = SUN_INTENSITY;
   sun.specular = Color3.Black();
 
-  const { right } = groundAxes(0); // travelling toward screen-right
-  const side = new DirectionalLight('side', new Vector3(right.x, 0, right.z), scene);
+  const side = new DirectionalLight('side', Vector3.Down(), scene);
   side.intensity = SIDE_INTENSITY;
   side.diffuse = Color3.FromHexString(LIGHT_COLOUR);
   side.specular = Color3.Black();
+
+  // The lights keep their place relative to the camera: each frame they turn by as much as alpha has.
+  const elevation = (SUN_ELEVATION_DEG * Math.PI) / 180;
+  scene.onBeforeRenderObservable.add(() => {
+    const turned = camera.alpha - CAMERA_INITIAL_ALPHA;
+    const azimuth = (SUN_DIRECTION_DEG * Math.PI) / 180 + turned;
+    sun.direction.set(Math.cos(azimuth) * Math.cos(elevation), -Math.sin(elevation), Math.sin(azimuth) * Math.cos(elevation));
+    // Travelling toward screen-right: the camera's right axis on the ground.
+    side.direction.set(-Math.sin(camera.alpha), 0, Math.cos(camera.alpha));
+  });
 
   return { scene, camera };
 }
@@ -66,7 +65,7 @@ export function createScene(engine: AbstractEngine): RenderScene {
 export function applyCamera(camera: ArcRotateCamera, state: CameraState, aspect: number): void {
   // Mutated in place: assigning `camera.target` would recompute alpha, beta and radius.
   camera.target.copyFromFloats(state.target.x, 0, state.target.z);
-  camera.alpha = alphaOf(state.facing);
+  camera.alpha = cameraAlpha(state);
   const extent = orthoExtent(state.cellsVisible, aspect);
   camera.orthoLeft = extent.left;
   camera.orthoRight = extent.right;
