@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { BASELINE_TECH } from '../../src/sim/faction';
 import { height, packGrid } from '../../src/sim/grid';
 import { loadLevel } from '../../src/sim/level';
 import { createMatch } from '../../src/sim/match';
@@ -67,6 +68,8 @@ describe('Match skeleton', () => {
       ownUnits: [],
       visibleOthers: [],
       deaths: [],
+      tech: BASELINE_TECH,
+      doctrine: Object.fromEntries(Object.keys(fixtureRegistry).map((typeId) => [typeId, {}])),
     });
     expect([0, 1, 2].map((id) => match.factionView(id))).toEqual([view(0, 1), view(1, 0), view(2, 0)]);
   });
@@ -117,7 +120,7 @@ describe('Match skeleton', () => {
 
       test("a unit's health and state change it", () => {
         const hashWith = (fields: Parameters<typeof fixtureType>[1]) =>
-          hashOf([blocker(500, 500)], [], { [FixtureUnitTypeId.Blocker]: fixtureType(FixtureUnitTypeId.Blocker, fields) });
+          hashOf([blocker(500, 500)], [], { ...fixtureRegistry, [FixtureUnitTypeId.Blocker]: fixtureType(FixtureUnitTypeId.Blocker, fields) });
         expect(hashWith({})).toBe(base);
         expect(hashWith({ maxHealth: () => 99 })).not.toBe(base);
         expect(hashWith({ initialState: () => ({ ammo: 3 }) })).not.toBe(hashWith({ initialState: () => ({ ammo: 4 }) }));
@@ -141,7 +144,10 @@ describe('Match skeleton', () => {
 
       test('starting Tech state and Doctrine change it, and key order in them does not', () => {
         expect(hashOf([blocker(500, 500)], [{ factionId: 0, tech: { a: 1 } }])).not.toBe(base);
-        expect(hashOf([blocker(500, 500)], [{ factionId: 0, doctrine: { a: 1 } }])).not.toBe(base);
+        const doctrined = { ...fixtureRegistry, Mover: fixtureType('Mover', { defaultDoctrine: () => ({ a: 0 }) }) };
+        const doctrineBase = hashOf([blocker(500, 500)], [], doctrined);
+        expect(doctrineBase).not.toBe(base);
+        expect(hashOf([blocker(500, 500)], [{ factionId: 0, doctrine: { Mover: { a: 1 } } }], doctrined)).not.toBe(doctrineBase);
         expect(hashOf([], [{ factionId: 0, tech: { a: 1, b: [2, { c: 3, d: 4 }] } }])).toBe(
           hashOf([], [{ factionId: 0, tech: { b: [2, { d: 4, c: 3 }], a: 1 } }]),
         );

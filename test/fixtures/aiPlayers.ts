@@ -1,5 +1,6 @@
 import type { AiPlayerFactory, AiPlayerRegistry } from '../../src/ai/player';
 import { idle } from '../../src/game/registries';
+import type { PlayerInput } from '../../src/sim/match';
 import type { FactionView } from '../../src/sim/view';
 
 /** Fixture AI Player ids, separate from the game's `AiPlayerId`. */
@@ -15,8 +16,10 @@ export enum FixtureAiId {
 interface FixtureParams {
   /** The Tick a failing fixture fails at. Default 0. */
   readonly tick?: number;
-  /** Slow's wall-clock delay. */
+  /** Slow's wall-clock delay. Default 0. */
   readonly ms?: number;
+  /** Slow's answers, keyed by the Tick of the view they answer. Default none. */
+  readonly inputs?: Readonly<Record<number, readonly PlayerInput[]>>;
 }
 
 /** An Idle AI that runs `fail` instead at `params.tick`. */
@@ -32,10 +35,11 @@ export const fixtureAiPlayers: AiPlayerRegistry = {
     throw new Error(`Throw fixture, faction ${view.factionId}`);
   }),
   [FixtureAiId.Reject]: failingAt((view) => Promise.reject(new Error(`Reject fixture, faction ${view.factionId}`))),
-  /** Resolves after `params.ms`: bind different delays to make factions resolve out of order. */
-  [FixtureAiId.Slow]: (_aiSeed, params) => ({
-    act: () => new Promise((resolve) => setTimeout(() => resolve([]), (params as FixtureParams).ms)),
-  }),
+  /** Resolves after `params.ms` with `params.inputs` for the view's Tick: bind different delays to make factions resolve out of order. */
+  [FixtureAiId.Slow]: (_aiSeed, params) => {
+    const { ms, inputs } = (params ?? {}) as FixtureParams;
+    return { act: (view) => new Promise((resolve) => setTimeout(() => resolve(inputs?.[view.tick] ?? []), ms)) };
+  },
   /** Never settles, and keeps the process alive so only a kill ends it. */
   [FixtureAiId.Hang]: failingAt(() => new Promise(() => setInterval(() => {}, 1 << 30))),
   /** Crashes the process natively (SIGABRT). */

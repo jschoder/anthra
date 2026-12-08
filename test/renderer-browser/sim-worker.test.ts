@@ -68,3 +68,26 @@ test("bound to a faction, the sim Worker posts that faction's view, its grid dat
     worker.terminate();
   }
 });
+
+test('T30.4 the sim Worker applies posted inputs at the next Tick in arrival order, and drops an invalid one', async () => {
+  const { worker, views, errors, viewCount, send } = simWorker<FactionView>();
+  try {
+    const first = viewCount(2);
+    send({ type: 'start', level: levelJson(['.'], 1), config: human(1), seed: 1, viewer: 1 });
+    await first;
+    send({ type: 'pause', paused: true });
+    await new Promise((resolve) => setTimeout(resolve, 2 * TICK_MS)); // let any view in flight arrive
+    const paused = views.at(-1)!.tick;
+    send({ type: 'inputs', factionId: 1, inputs: [{ kind: 'tech', tech: { level: 1 } }] });
+    send({ type: 'inputs', factionId: 1, inputs: [{ kind: 'tech', tech: 0.5 }] }); // not plain data: dropped
+    send({ type: 'inputs', factionId: 1, inputs: [{ kind: 'tech', tech: { level: 2 } }] });
+    const next = viewCount(views.length + 1);
+    send({ type: 'pause', paused: false });
+    await next;
+    expect(views.filter((v) => v.tick <= paused).every((v) => JSON.stringify(v.tech) === '{}')).toBe(true);
+    expect(views.find((v) => v.tick === paused + 1)!.tech).toEqual({ level: 2 });
+    expect(errors).toEqual([]);
+  } finally {
+    worker.terminate();
+  }
+});

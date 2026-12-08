@@ -1,11 +1,11 @@
 import type { FactionId } from './config';
 import { type Cell, type Position, cellOf } from './coords';
-import type { Faction, TerrainMemory } from './faction';
+import type { Doctrine, Faction, TerrainMemory } from './faction';
 import { visibleSet } from './fog';
 import { type CellData, OFF_MAP, height, onMap } from './grid';
 import type { SimState, Tick } from './match';
 import { type KeyedRng, RngPhase, keyedRng } from './rng';
-import type { Unit, UnitId } from './unit';
+import type { Unit } from './unit';
 import type { UnitTypeRegistry } from './unitType';
 
 /** A unit with every field, plus `maxHealth`, an Observable field computed from its owner's Tech state ([29]). */
@@ -36,10 +36,19 @@ export interface FactionView {
    * they died, at health 0, in ascending UnitId ([30]). No other unit in any view is ever at health 0.
    */
   readonly deaths: readonly ObservableUnit[];
+  /** The faction's own Tech state ([23], [37]). */
+  readonly tech: unknown;
+  /** The faction's own Doctrine, per UnitTypeId ([22], [37]). */
+  readonly doctrine: Readonly<Record<string, Doctrine>>;
 }
 
-/** What a Behaviour sees: its faction's start-of-Tick view, plus its own draws for the Tick ([22], [37]). */
-export interface BehaviourView extends FactionView {
+/**
+ * What a Behaviour sees: its faction's start-of-Tick view, narrowed to its own type's Doctrine, plus its own draws
+ * for the Tick ([22], [37]).
+ */
+export interface BehaviourView extends Omit<FactionView, 'doctrine'> {
+  /** The faction's Doctrine for this unit's UnitType. */
+  readonly doctrine: Doctrine;
   /** Draw `n` of this unit's Behaviour stream this Tick. */
   readonly rng: KeyedRng;
 }
@@ -62,7 +71,8 @@ export function observable(unit: ViewUnit): ObservableUnit {
 export function buildFactionView(registry: UnitTypeRegistry, state: SimState, factionId: FactionId): FactionView {
   const { width, depth } = state.grid;
   const visible = visibleSet(registry, state, factionId);
-  const memory = state.factions[factionId]!.terrainMemory;
+  const faction = state.factions[factionId]!;
+  const memory = faction.terrainMemory;
   const seen = (p: Position) => {
     const { i, j } = cellOf(p);
     return visible[i * depth + j] === 1;
@@ -82,6 +92,8 @@ export function buildFactionView(registry: UnitTypeRegistry, state: SimState, fa
     ownUnits,
     visibleOthers,
     deaths: structuredClone(state.deaths.filter((u) => seen(u.position))),
+    tech: structuredClone(faction.tech),
+    doctrine: structuredClone(faction.doctrine),
   };
 }
 
@@ -97,7 +109,10 @@ export function isVisible(view: FactionView, c: Cell): boolean {
   return onMap(view.bounds, c) && view.visible[c.i * view.bounds.depth + c.j] === 1;
 }
 
-/** Unit `unitId`'s Behaviour view: its faction's `view`, with draws keyed by (seed, Tick, unit, phase) ([22]). */
-export function behaviourView(view: FactionView, seed: number, unitId: UnitId): BehaviourView {
-  return { ...view, rng: keyedRng(seed, RngPhase.Behaviour, view.tick, unitId) };
+/**
+ * `unit`'s Behaviour view: its faction's `view` with its own type's Doctrine, and draws keyed by
+ * (seed, Tick, unit, phase) ([22]).
+ */
+export function behaviourView(view: FactionView, seed: number, unit: Pick<Unit, 'id' | 'typeId'>): BehaviourView {
+  return { ...view, doctrine: view.doctrine[unit.typeId]!, rng: keyedRng(seed, RngPhase.Behaviour, view.tick, unit.id) };
 }

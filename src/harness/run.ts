@@ -1,6 +1,7 @@
 import { type AiPlayerRegistry, aiSeed } from '../ai/player';
 import type { FactionId } from '../sim/config';
 import { loadLevel } from '../sim/level';
+import { InvalidInputError } from '../sim/inputs';
 import { HASH_INTERVAL, type ObserverView, type PlayerInput, createMatch } from '../sim/match';
 import type { UnitTypeRegistry } from '../sim/unitType';
 import type { HeadlessConfig } from './config';
@@ -56,9 +57,13 @@ export async function runMatch(
         const factionId = due[k]!.id;
         if (result.status === 'rejected') return { reason: 'error', tick, factionId, message: messageOf(result.reason) };
         inputsByFaction.set(factionId, result.value);
-        for (const input of result.value) inputs.push({ tick: tick + 1, factionId, input });
       }
+      // An invalid input makes `step` throw: a headless run aborts on it ([31]). Inputs are stamped once their Tick
+      // completes, as copies, so an AI that later changes what it returned can't change the Replay.
       tick = match.step(inputsByFaction);
+      for (const [factionId, list] of inputsByFaction) {
+        for (const input of list) inputs.push({ tick, factionId, input: structuredClone(input) });
+      }
       if (tick % HASH_INTERVAL === 0) checkpoints.push({ tick, hash: match.stateHash() });
       if (endPredicate?.(match.observerView())) return { reason: 'predicate' };
     }
@@ -69,8 +74,10 @@ export async function runMatch(
     end = await play();
     if (checkpoints.at(-1)!.tick !== tick) checkpoints.push({ tick, hash: match.stateHash() });
   } catch (error) {
-    // A SimCore (or end predicate) error. The state may be half-changed, so it gets no final checkpoint.
-    end = { reason: 'error', tick, message: messageOf(error) };
+    // A SimCore (or end predicate) error, or an AI's invalid input, which names its faction ([31]). The state may be
+    // half-changed, so it gets no final checkpoint.
+    const message = messageOf(error);
+    end = error instanceof InvalidInputError ? { reason: 'error', tick, factionId: error.factionId, message } : { reason: 'error', tick, message };
   }
   return { formatVersion: REPLAY_FORMAT_VERSION, buildId, config, level, inputs, checkpoints, finalTick: tick, end };
 }

@@ -47,5 +47,6 @@ export function behaviourInputs(
   tick: Tick = state.tick + 1,
 ): { unit: ViewUnit; view: BehaviourView } {
   const view = buildFactionView(registry, { ...state, tick }, state.units.byId.get(id)!.factionId);
-  return { unit: view.ownUnits.find((u) => u.id === id)!, view: behaviourView(view, state.seed, id) };
+  const unit = view.ownUnits.find((u) => u.id === id)!;
+  return { unit, view: behaviourView(view, state.seed, unit) };
 }

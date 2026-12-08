@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { SUB_UNITS, cell, cellOf, position } from '../../src/sim/coords';
-import { BASELINE_TECH, DEFAULT_DOCTRINE } from '../../src/sim/faction';
+import { BASELINE_TECH } from '../../src/sim/faction';
 import { MAX_HEIGHT, cellAt, height } from '../../src/sim/grid';
 import { loadLevel } from '../../src/sim/level';
 import { HEADING_STEPS } from '../../src/sim/unit';
@@ -53,15 +53,15 @@ describe('level loader', () => {
     ]);
   });
 
-  test('startingState is indexed by FactionId 0..playerFactions; a faction left out, or a field left out, starts at baseline', () => {
+  test('startingState is indexed by FactionId 0..playerFactions; a faction left out, or a field left out, starts at baseline Tech and no Doctrine', () => {
     expect(loadLevel(validJson()).startingState).toEqual([
-      { tech: [1], doctrine: DEFAULT_DOCTRINE },
+      { tech: [1], doctrine: {} },
       { tech: BASELINE_TECH, doctrine: 'opaque' },
       { tech: { level: 3 }, doctrine: { stance: 'calm' } },
     ]);
     const { startingState, ...rest } = validJson();
     expect(startingState).toBeDefined();
-    expect(loadLevel(rest).startingState).toEqual([0, 1, 2].map(() => ({ tech: BASELINE_TECH, doctrine: DEFAULT_DOCTRINE })));
+    expect(loadLevel(rest).startingState).toEqual([0, 1, 2].map(() => ({ tech: BASELINE_TECH, doctrine: {} })));
   });
 
   test('T14.2 cellAt reads edge cells, and one step beyond any edge has height 1', () => {

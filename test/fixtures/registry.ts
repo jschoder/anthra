@@ -53,7 +53,7 @@ const roller: Behaviour = { update: (_, view) => ({ state: { rolls: [view.rng(0)
 
 /**
  * A fixture UnitType, inert like `Blocker` unless `fields` say otherwise: radius 250, weight 20, max speed
- * MAX_STEP, sight 0, max health 100, empty UnitState, full trait ranges, a Behaviour that wants nothing.
+ * MAX_STEP, sight 0, max health 100, empty UnitState and Doctrine, full trait ranges, a Behaviour that wants nothing.
  */
 export function fixtureType(id: string, fields: Partial<Omit<UnitType, 'id'>> = {}): UnitType {
   return {
@@ -64,6 +64,7 @@ export function fixtureType(id: string, fields: Partial<Omit<UnitType, 'id'>> = 
     sightRange: () => 0,
     maxHealth: () => 100,
     initialState: () => ({}),
+    defaultDoctrine: () => ({}),
     traitRanges: FULL_TRAIT_RANGES,
     behavior: inert,
     ...fields,

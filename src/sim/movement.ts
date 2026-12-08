@@ -125,7 +125,7 @@ function moveUnit(type: UnitType, unit: Unit, faction: Faction, grid: Grid, inde
 }
 
 /** The type's `maxSpeed` for `unit`; throws unless it is an integer ≥ 0. */
-function maxSpeed(type: UnitType, unit: Unit, faction: Faction): number {
+export function maxSpeed(type: UnitType, unit: Unit, faction: Faction): number {
   const value = type.maxSpeed(unit, faction);
   if (!Number.isSafeInteger(value) || value < 0) throw new Error(`unitTypes.${type.id}.maxSpeed: expected an integer ≥ 0, got ${value}`);
   return value;

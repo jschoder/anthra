@@ -101,6 +101,43 @@ describe('run and replay', () => {
     });
   }
 
+  test('T31.8 an invalid input in a headless run aborts it: a partial Replay holding only the applied inputs, and a non-zero exit', () => {
+    const tech = { kind: 'tech', tech: { level: 1 } };
+    const inputs = { 1: [tech], 3: [tech, { kind: 'tech', tech: 0.5 }] };
+    const dir = idleMatchDir({ factions: [idle(1), { id: 2, player: { ai: FixtureAiId.Slow, params: { inputs } } }] });
+    const result = cli(dir, 'run', 'match.json');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/faction 2's AI failed at tick 3: faction 2's inputs\[1\]\.tech: expected plain data/);
+    const replay = readReplay(join(dir, 'replay.json'));
+    expect(replay.end).toMatchObject({ reason: 'error', tick: 3, factionId: 2 });
+    expect(replay.finalTick).toBe(3);
+    expect(replay.inputs).toEqual([{ tick: 2, factionId: 2, input: tech }]);
+  });
+
+  test('T31.11 inputs reach step in (factionId, index) order, whatever order the AI Promises resolve in', () => {
+    const input = (factionId: number, k: number) => ({ kind: 'tech', tech: { factionId, k } });
+    const inputs = (factionId: number) => ({ 0: [input(factionId, 0), input(factionId, 1)], 2: [input(factionId, 2)] });
+    const slow = (id: number, ms: number) => ({ id, player: { ai: FixtureAiId.Slow, params: { ms, inputs: inputs(id) } } });
+    const runWith = (msOf1: number, msOf2: number) => {
+      const dir = idleMatchDir({ factions: [slow(1, msOf1), slow(2, msOf2)], maxTicks: 4 });
+      expect(cli(dir, 'run', 'match.json')).toMatchObject({ status: 0, stderr: '' });
+      expect(cli(dir, 'replay', 'replay.json')).toMatchObject({ status: 0, stderr: '' });
+      return readReplay(join(dir, 'replay.json'));
+    };
+    const firstResolvesLast = runWith(40, 0);
+    expect(firstResolvesLast.inputs.map(({ tick, factionId, input }) => [tick, factionId, input])).toEqual([
+      [1, 1, input(1, 0)],
+      [1, 1, input(1, 1)],
+      [1, 2, input(2, 0)],
+      [1, 2, input(2, 1)],
+      [3, 1, input(1, 2)],
+      [3, 2, input(2, 2)],
+    ]);
+    const { config: _, ...rest } = firstResolvesLast;
+    const { config: __, ...other } = runWith(0, 40);
+    expect(other).toEqual(rest);
+  });
+
   describe('T31.9 headless load errors write no Replay and exit non-zero', () => {
     const cases: [string, object, RegExp][] = [
       ['a missing faction binding', { factions: [idle(1)] }, /config\.factions: must bind factions 1\.\.2/],

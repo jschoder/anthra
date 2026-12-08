@@ -1,6 +1,6 @@
 import type { FactionId } from './config';
 import { type Position, position } from './coords';
-import { BASELINE_TECH, DEFAULT_DOCTRINE } from './faction';
+import { BASELINE_TECH } from './faction';
 import { type CellData, type Grid, MAX_HEIGHT, height } from './grid';
 import { HEADING_STEPS, type Heading } from './unit';
 
@@ -15,11 +15,18 @@ export interface UnitPlacement {
   readonly heading: Heading;
 }
 
-/** A faction's Tech state and Doctrine at Tick 0, applied before units are placed ([46]). */
+/**
+ * A faction's Tech state and Doctrine at Tick 0, applied before units are placed ([46]). `doctrine` maps UnitTypeIds
+ * to their Doctrine; types it leaves out start at their default. `createMatch` checks the Doctrine against the
+ * registry's shapes, and that the Tech state is plain data.
+ */
 export interface StartingState {
   readonly tech: unknown;
   readonly doctrine: unknown;
 }
+
+/** The Doctrine a Level gives a faction that sets none: no type's, so every type starts at its default. */
+const NO_DOCTRINE = Object.freeze({});
 
 export interface Level {
   readonly grid: Grid;
@@ -57,10 +64,10 @@ function loadStartingState(json: unknown, playerFactions: number): StartingState
     if (entries[id]) fail(`${path}.factionId`, 'one entry per faction', id);
     entries[id] = {
       tech: 'tech' in raw ? raw.tech : BASELINE_TECH,
-      doctrine: 'doctrine' in raw ? raw.doctrine : DEFAULT_DOCTRINE,
+      doctrine: 'doctrine' in raw ? raw.doctrine : NO_DOCTRINE,
     };
   });
-  return Array.from({ length: playerFactions + 1 }, (_, id) => entries[id] ?? { tech: BASELINE_TECH, doctrine: DEFAULT_DOCTRINE });
+  return Array.from({ length: playerFactions + 1 }, (_, id) => entries[id] ?? { tech: BASELINE_TECH, doctrine: NO_DOCTRINE });
 }
 
 function loadPlacement(json: unknown, path: string, playerFactions: number): UnitPlacement {

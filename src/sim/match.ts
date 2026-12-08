@@ -1,11 +1,12 @@
-import { type BehaviourResult, type MoveIntent, validateResult } from './behaviour';
+import { type BehaviourResult, type MoveIntent, fields, plainData, sameShape, validateResult } from './behaviour';
 import { hitsBlocking, unitsOverlap } from './collision';
 import { type FactionId, type MatchConfig, NEUTRAL, validateConfig } from './config';
 import { resolveEffects } from './effects';
-import type { Faction } from './faction';
+import type { Doctrine, Faction } from './faction';
 import { refreshTerrainMemory } from './fog';
 import { type Grid, type PackedGrid, copyGrid, packGrid } from './grid';
 import { createHasher } from './hash';
+import { applyInputs } from './inputs';
 import type { Level } from './level';
 import { moveUnits } from './movement';
 import { pathUnits } from './path';
@@ -22,11 +23,27 @@ export const TICK_MS = 100;
 /** Ticks between Replay state-hash checkpoints. */
 export const HASH_INTERVAL = 100;
 
-/** One change a Player asks for. No kinds yet: Doctrine and Tech state arrive with ticket 16, Flags with 17. */
-export type PlayerInput = never;
+/** Provisional format until Map ticket 54: sets the faction's whole Doctrine for one UnitType, in that type's shape. */
+export interface DoctrineInput {
+  readonly kind: 'doctrine';
+  readonly typeId: string;
+  readonly doctrine: Doctrine;
+}
+
+/** Provisional format until Map ticket 53: a Tech state decision replaces the faction's whole Tech state (plain data). */
+export interface TechInput {
+  readonly kind: 'tech';
+  readonly tech: unknown;
+}
+
+/** One change a Player asks for ([23], ADR 0010). Flags arrive with ticket 17. */
+export type PlayerInput = DoctrineInput | TechInput;
 
 /** Each faction's inputs for one Tick, in (arrival or index) order. */
 export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
+
+/** What the Inputs phase does with an invalid input: abort (headless, [31]) or drop it (the browser, [30]). */
+export type OnInvalidInput = 'throw' | 'drop';
 
 /** The unfiltered view of the whole Match: pure data, owned by no Player. */
 export interface ObserverView {
@@ -39,8 +56,8 @@ export interface ObserverView {
 }
 
 export interface Match {
-  /** Runs one full Tick, applying `inputsByFaction` in its Inputs phase, and returns it. */
-  step(inputsByFaction?: InputsByFaction): Tick;
+  /** Runs one full Tick, applying `inputsByFaction` in its Inputs phase, and returns it. An invalid input throws by default. */
+  step(inputsByFaction?: InputsByFaction, onInvalid?: OnInvalidInput): Tick;
   /** Throws unless `factionId` is Neutral (0) or a player faction of the Level. */
   factionView(factionId: FactionId): FactionView;
   observerView(): ObserverView;
@@ -73,9 +90,9 @@ export function createMatch(
   const state = loadSimState(registry, level, seed);
   const { grid, factions, units } = state;
   return {
-    step() {
+    step(inputsByFaction = new Map(), onInvalid = 'throw') {
       state.tick++;
-      // Inputs: ticket 16.
+      applyInputs(registry, state, inputsByFaction, onInvalid);
       // Recruitment: ticket 17.
       const results = runBehaviours(registry, state);
       commit(registry, state, results);
@@ -122,22 +139,39 @@ export function createMatch(
 /**
  * A Match's state at Tick 0: the Level's Grid, its factions' starting state, then its units ([46]), then the load
  * refresh of Terrain memory, which for Neutral starts as the full Grid and for every other faction empty ([26]).
+ * Starting Tech must be plain data; starting Doctrine is checked against the registry, as Player inputs are.
  */
 export function loadSimState(registry: UnitTypeRegistry, level: Level, seed: number): SimState {
   const grid = copyGrid(level.grid);
   const cellCount = grid.width * grid.depth;
-  const factions: Faction[] = level.startingState.map(({ tech, doctrine }, id) => ({
-    id,
-    tech: structuredClone(tech),
-    doctrine: structuredClone(doctrine),
-    terrainMemory:
-      id === 0
-        ? { heights: packGrid(grid).heights, explored: new Uint8Array(cellCount).fill(1) }
-        : { heights: new Uint8Array(cellCount), explored: new Uint8Array(cellCount) },
-  }));
+  const factions: Faction[] = level.startingState.map(({ tech, doctrine }, id) => {
+    const path = `level.startingState[faction ${id}]`;
+    plainData(tech, `${path}.tech`);
+    return {
+      id,
+      tech: structuredClone(tech),
+      doctrine: startingDoctrine(registry, doctrine, `${path}.doctrine`),
+      terrainMemory:
+        id === 0
+          ? { heights: packGrid(grid).heights, explored: new Uint8Array(cellCount).fill(1) }
+          : { heights: new Uint8Array(cellCount), explored: new Uint8Array(cellCount) },
+    };
+  });
   const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed), deaths: [] };
   refreshTerrainMemory(registry, state);
   return state;
+}
+
+/** Each UnitType's `defaultDoctrine()`, or the Level's Doctrine for it, which must be in the type's shape ([46]). */
+function startingDoctrine(registry: UnitTypeRegistry, json: unknown, path: string): Record<string, Doctrine> {
+  const given = fields(json, path, Object.keys(registry));
+  return Object.fromEntries(
+    Object.entries(registry).map(([typeId, type]) => {
+      if (!Object.hasOwn(given, typeId)) return [typeId, type.defaultDoctrine()];
+      sameShape(given[typeId], type.defaultDoctrine(), `${path}.${typeId}`);
+      return [typeId, structuredClone(given[typeId] as Doctrine)];
+    }),
+  );
 }
 
 /**
@@ -149,7 +183,7 @@ function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [
   const ownCopies = new Map(views.flatMap((view) => view.ownUnits.map((u) => [u.id, u] as const)));
   return [...state.units.byId.values()].map((unit) => {
     const type = registry[unit.typeId]!;
-    const result = type.behavior.update(ownCopies.get(unit.id)!, behaviourView(views[unit.factionId]!, state.seed, unit.id));
+    const result = type.behavior.update(ownCopies.get(unit.id)!, behaviourView(views[unit.factionId]!, state.seed, unit));
     const context = { registry, type, bounds: state.grid, lastUnitId: state.units.lastId };
     return [unit, validateResult(result, context, `unit ${unit.id}'s result`)] as const;
   });

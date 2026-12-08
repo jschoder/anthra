@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { createMatch } from '../../src/sim/match';
-import type { FactionView, ViewUnit } from '../../src/sim/view';
+import type { BehaviourView, ViewUnit } from '../../src/sim/view';
 import { FixtureUnitTypeId, fixtureRegistry, fixtureType } from '../fixtures/registry';
 import { level } from '../fixtures/world';
 
@@ -52,8 +52,8 @@ describe('Behaviour pipeline', () => {
     ]);
   });
 
-  test("a Behaviour gets its faction's view as the faction's Player would have it at the start of the Tick, and its own unit from that view", () => {
-    const seen: { unit: ViewUnit; view: FactionView }[] = [];
+  test("a Behaviour gets its faction's view as the faction's Player would have it at the start of the Tick, narrowed to its own type's Doctrine, and its own unit from that view", () => {
+    const seen: { unit: ViewUnit; view: Omit<BehaviourView, 'rng'> }[] = [];
     const counter = fixtureRegistry[FixtureUnitTypeId.Counter]!;
     const spy = fixtureType('Spy', {
       initialState: counter.initialState,
@@ -76,7 +76,7 @@ describe('Behaviour pipeline', () => {
     const before = match.factionView(1);
     match.step();
     expect(seen).toHaveLength(2);
-    expect(seen[1]!.view).toEqual({ ...before, tick: 2 });
+    expect(seen[1]!.view).toEqual({ ...before, tick: 2, doctrine: before.doctrine.Spy });
     expect(seen[1]!.unit).toEqual(before.ownUnits[0]);
     expect(before.ownUnits.map((u) => u.id)).toEqual([2, 3]);
   });

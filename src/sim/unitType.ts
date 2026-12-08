@@ -1,5 +1,5 @@
 import type { Behaviour } from './behaviour';
-import type { Faction } from './faction';
+import type { Doctrine, Faction } from './faction';
 import { MAX_STEP, PROBE_STEP, alignOk, checkStepBounds } from './movement';
 import { TRAIT_MAX, TRAIT_NAMES, type TraitRanges } from './traits';
 import type { Unit, UnitState } from './unit';
@@ -24,6 +24,8 @@ export interface UnitType {
   maxHealth(faction: Faction): number;
   /** The UnitState a new unit starts with. */
   initialState(): UnitState;
+  /** The Doctrine a faction starts with for this type, which declares its shape: these top-level fields ([22]). */
+  defaultDoctrine(): Doctrine;
   /** Where Spawn rolls each trait (ADR 0016). */
   readonly traitRanges: TraitRanges;
 }

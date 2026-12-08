@@ -7,10 +7,10 @@ import type { FactionId } from './config';
 export const BASELINE_TECH = Object.freeze({});
 
 /**
- * Provisional: the Doctrine a faction starts with when its Level sets none. Its per-UnitType shape
- * arrives with ticket 16 (Map ticket 54); until then Doctrine is opaque plain data.
+ * A faction's standing parameters for one UnitType ([22]): plain data under the value rule ([18]), with the
+ * top-level fields its type's `defaultDoctrine()` declares. The parameter sets are provisional until Map ticket 54.
  */
-export const DEFAULT_DOCTRINE = Object.freeze({});
+export type Doctrine = { readonly [param: string]: unknown };
 
 /**
  * A Faction's Terrain memory ([26]): the last-seen height of each Explored cell, Cell (i, j) at index `i * depth + j`
@@ -26,7 +26,9 @@ export interface TerrainMemory {
 /** A Faction's state ([23]). Flags arrive with ticket 17. */
 export interface Faction {
   readonly id: FactionId;
+  /** Opaque plain data under the value rule ([18]); its contents are provisional until Map ticket 53. */
   tech: unknown;
-  doctrine: unknown;
+  /** One Doctrine per UnitTypeId of the Match's registry. */
+  readonly doctrine: Record<string, Doctrine>;
   readonly terrainMemory: TerrainMemory;
 }

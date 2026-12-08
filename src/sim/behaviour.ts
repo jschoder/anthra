@@ -90,11 +90,7 @@ const TRUE_FIELDS = ['leaveFlag', 'completeFlag', 'convertToNeutral'];
  */
 export function validateResult(result: unknown, context: ResultContext, path = 'result'): BehaviourResult {
   const r = fields(result, path, RESULT_FIELDS);
-  if (r.state !== undefined) {
-    const names = Object.keys(context.type.initialState());
-    const state = fields(r.state, `${path}.state`, names);
-    for (const name of names) plainData(state[name], `${path}.state.${name}`);
-  }
+  if (r.state !== undefined) sameShape(r.state, context.type.initialState(), `${path}.state`);
   if (r.moveIntent !== undefined && r.moveIntent !== null) moveIntent(r.moveIntent, `${path}.moveIntent`);
   for (const name of TRUE_FIELDS) if (r[name] !== undefined && r[name] !== true) fail(`${path}.${name}`, 'true', r[name]);
   if (r.morph !== undefined) unitTypeId(r.morph, `${path}.morph`, context.registry);
@@ -155,12 +151,19 @@ function checkedCell(value: unknown, path: string): Cell {
   return cell(safeInteger(c.i, `${path}.i`), safeInteger(c.j, `${path}.j`));
 }
 
-function unitTypeId(value: unknown, path: string, registry: UnitTypeRegistry): void {
+export function unitTypeId(value: unknown, path: string, registry: UnitTypeRegistry): void {
   if (typeof value !== 'string' || !Object.hasOwn(registry, value)) fail(path, 'a UnitTypeId of the registry', value);
 }
 
+/** Throws unless `value` is a plain record with exactly `like`'s top-level fields, each plain data: a UnitState or a Doctrine. */
+export function sameShape(value: unknown, like: object, path: string): void {
+  const names = Object.keys(like);
+  const record = fields(value, path, names);
+  for (const name of names) plainData(record[name], `${path}.${name}`);
+}
+
 /** The value rule ([18]): safe integers, booleans, strings and null, in plain records and arrays. */
-function plainData(value: unknown, path: string): void {
+export function plainData(value: unknown, path: string): void {
   if (value === null || typeof value === 'boolean' || typeof value === 'string' || Number.isSafeInteger(value)) return;
   if (Array.isArray(value)) value.forEach((v, k) => plainData(v, `${path}[${k}]`));
   else if (isRecord(value)) for (const [k, v] of Object.entries(value)) plainData(v, `${path}.${k}`);
@@ -168,7 +171,7 @@ function plainData(value: unknown, path: string): void {
 }
 
 /** `value` as a plain record whose own fields are all among `names`. */
-function fields(value: unknown, path: string, names: readonly string[]): Record<string, unknown> {
+export function fields(value: unknown, path: string, names: readonly string[]): Record<string, unknown> {
   if (!isRecord(value)) fail(path, 'a plain record', value);
   for (const key of Object.keys(value)) {
     if (!names.includes(key)) fail(`${path}.${key}`, `no such field (only ${names.join(', ')})`, value[key]);
@@ -195,7 +198,7 @@ function safeInteger(value: unknown, path: string): number {
   return intIn(value, path, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, 'a safe integer');
 }
 
-function fail(path: string, expected: string, value: unknown): never {
+export function fail(path: string, expected: string, value: unknown): never {
   throw new Error(`${path}: expected ${expected}, got ${show(value)}`);
 }
 
