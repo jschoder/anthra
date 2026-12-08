@@ -8,12 +8,14 @@ import {
   type TerrainAccessor,
   VOID_FRAME,
   chunkGeometry,
+  chunksOver,
+  dirtyChunks,
   terrainAccessor,
   voidFrameGeometry,
 } from '../../src/renderer/terrain';
 import { type Cell, cell } from '../../src/sim/coords';
-import { type CellData, height, packGrid } from '../../src/sim/grid';
-import { level } from '../fixtures/world';
+import { type CellData, height } from '../../src/sim/grid';
+import { rendererViewOf, uniformRows } from '../fixtures/rendererView';
 
 const KINDS: Record<string, CellData | null> = { '.': { height: height(0) }, '#': { height: height(1) }, '?': null };
 
@@ -150,11 +152,10 @@ describe('terrain geometry', () => {
   });
 });
 
-test('a view grid reads as terrain: every cell as the Match holds it, and off-map as nothing', () => {
-  const cellAt = terrainAccessor(packGrid(level(['.#', '..']).grid));
-  expect(cellAt(cell(0, 1))).toEqual({ height: 1 });
-  expect(cellAt(cell(1, 1))).toEqual({ height: 0 });
-  for (const [i, j] of [[-1, 0], [2, 0], [0, -1], [0, 2]] as const) expect(cellAt(cell(i, j))).toBeNull();
+test('Terrain memory reads as terrain: an explored cell as remembered, visible or not, and unexplored and off-map as nothing', () => {
+  const cellAt = terrainAccessor(rendererViewOf(['.#', ':=', '??']));
+  expect([cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)].map(cellAt)).toEqual([{ height: 0 }, { height: 1 }, { height: 0 }, { height: 1 }]);
+  for (const [i, j] of [[2, 0], [2, 1], [-1, 0], [3, 0], [0, -1], [0, 2]] as const) expect(cellAt(cell(i, j))).toBeNull();
 });
 
 test('every terrain triangle winds the same way around its normal, whatever way the quad faces', () => {
@@ -177,4 +178,51 @@ test('every terrain triangle winds the same way around its normal, whatever way 
   // One sign for all: Chromium (T41.8) shows it is Babylon's front face.
   expect(signs.size).toBe(1);
   expect(signs.has(0)).toBe(false);
+});
+
+describe('dirty chunks', () => {
+  // 3 × 3 chunks, the far ones partial.
+  const size = 2 * TERRAIN_CHUNK + 5;
+  const before = rendererViewOf(uniformRows(size, size, ':'));
+  /** `before` with Cell (i, j) changed in Terrain memory: its height, or whether it is explored. */
+  const changed = (i: number, j: number, field: 'heights' | 'explored') => {
+    const memory = { heights: before.memory.heights.slice(), explored: before.memory.explored.slice() };
+    memory[field][i * size + j] = 1 - memory[field][i * size + j]!;
+    return { ...before, memory };
+  };
+  const sorted = (chunks: readonly { cx: number; cz: number }[]) => chunks.map(({ cx, cz }) => `${cx},${cz}`).sort();
+
+  test('T41.3 a cell inside a chunk dirties only that chunk; one on a border also the chunk across it, two at a corner', () => {
+    const [last, inner] = [TERRAIN_CHUNK - 1, TERRAIN_CHUNK + 10];
+    expect(sorted(dirtyChunks(before, changed(inner, inner, 'heights')))).toEqual(['1,1']);
+    expect(sorted(dirtyChunks(before, changed(TERRAIN_CHUNK, inner, 'explored')))).toEqual(['0,1', '1,1']);
+    expect(sorted(dirtyChunks(before, changed(inner, last, 'heights')))).toEqual(['1,0', '1,1']);
+    expect(sorted(dirtyChunks(before, changed(last, TERRAIN_CHUNK, 'explored')))).toEqual(['0,1', '1,1', '0,0'].sort());
+    expect(sorted(dirtyChunks(before, changed(0, 0, 'heights')))).toEqual(['0,0']); // the map edge has no chunk beyond
+  });
+
+  test.prop([fc.integer({ min: 0, max: size - 1 }), fc.integer({ min: 0, max: size - 1 }), fc.constantFrom('heights' as const, 'explored' as const)])(
+    'T41.3 changing a cell in Terrain memory dirties exactly the chunks holding it or a neighbour its faces look toward',
+    (i, j, field) => {
+      const chunkOf = (x: number, z: number) => `${Math.floor(x / TERRAIN_CHUNK)},${Math.floor(z / TERRAIN_CHUNK)}`;
+      const near = [[i, j], [i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]].filter(([x, z]) => x! >= 0 && z! >= 0 && x! < size && z! < size);
+      expect(sorted(dirtyChunks(before, changed(i, j, field)))).toEqual([...new Set(near.map(([x, z]) => chunkOf(x!, z!)))].sort());
+    },
+  );
+
+  test('a view with the same Terrain memory dirties nothing, whatever it sees', () => {
+    const seeingAll = { ...before, visible: before.visible.slice().fill(1) };
+    expect(dirtyChunks(before, seeingAll)).toEqual([]);
+  });
+});
+
+test('the chunks over a ground box: those it reaches, clipped to the map', () => {
+  const [width, depth] = [2 * TERRAIN_CHUNK + 5, TERRAIN_CHUNK + 1]; // 3 × 2 chunks
+  const sorted = (chunks: readonly { cx: number; cz: number }[]) => chunks.map(({ cx, cz }) => `${cx},${cz}`).sort();
+  const T = TERRAIN_CHUNK;
+  expect(sorted(chunksOver({ x0: 1, x1: 2, z0: 1, z1: 2 }, width, depth))).toEqual(['0,0']);
+  expect(sorted(chunksOver({ x0: T - 1, x1: T + 1, z0: T - 1, z1: T + 1 }, width, depth))).toEqual(['0,0', '0,1', '1,0', '1,1']);
+  expect(sorted(chunksOver({ x0: -100, x1: 1e6, z0: -100, z1: 1 }, width, depth))).toEqual(['0,0', '1,0', '2,0']);
+  expect(chunksOver({ x0: -10, x1: -1, z0: 0, z1: 5 }, width, depth)).toEqual([]);
+  expect(chunksOver({ x0: 0, x1: 5, z0: depth + 1, z1: depth + 9 }, width, depth)).toEqual([]);
 });

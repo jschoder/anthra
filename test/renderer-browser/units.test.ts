@@ -1,19 +1,18 @@
-import { Color3, Engine, Matrix, type Mesh, MeshBuilder, type Scene, Vector3 } from '@babylonjs/core';
+import { type AbstractMesh, Color3, Engine, Matrix, type Mesh, MeshBuilder, type Scene, Vector3 } from '@babylonjs/core';
 import { afterEach, describe, expect, test } from 'vitest';
 import { type CameraState, groundAxes } from '../../src/renderer/camera';
 import { type Rgb, rgbOf } from '../../src/renderer/factionColour';
 import { VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene';
-import { TERRAIN_CHUNK, type TerrainAccessor, terrainAccessor } from '../../src/renderer/terrain';
+import { FOG_FADE_MS } from '../../src/renderer/fog';
+import { TERRAIN_CHUNK } from '../../src/renderer/terrain';
 import { createTerrain } from '../../src/renderer/terrainMesh';
 import type { DrawnUnit } from '../../src/renderer/drawnUnit';
 import { createUnitLayer } from '../../src/renderer/units';
 import { Motion, type UnitTypeVisual, type UnitTypeVisualRegistry } from '../../src/renderer/unitVisual';
-import type { Cell } from '../../src/sim/coords';
-import { height, packGrid } from '../../src/sim/grid';
 import type { UnitTypeRegistry } from '../../src/sim/unitType';
 import { fixtureType } from '../fixtures/registry';
 import { FixtureShape, fixtureVisuals, shapeTypes } from '../fixtures/visuals';
-import { level } from '../fixtures/world';
+import { rendererViewOf } from '../fixtures/rendererView';
 
 const [W, H] = [400, 300];
 const engines: Engine[] = [];
@@ -25,8 +24,8 @@ const SHAPES = Object.values(FixtureShape);
 type Pixel = readonly number[];
 
 interface StageOptions {
-  /** Grid strings (string k = X), or a terrain accessor with its size. Default: 7 × 7 floor. */
-  readonly terrain?: string[] | { readonly cellAt: TerrainAccessor; readonly width: number; readonly depth: number };
+  /** Grid strings (string k = X), as `rendererViewOf` reads them. Default: 7 × 7 visible floor. */
+  readonly terrain?: string[];
   readonly camera?: Partial<CameraState>;
   readonly unitTypes?: UnitTypeRegistry;
   readonly visuals?: UnitTypeVisualRegistry;
@@ -46,15 +45,13 @@ function stage({ terrain = Array(7).fill('.......'), camera = {}, unitTypes = sh
   const engine = new Engine(canvas, false, { preserveDrawingBuffer: true });
   engines.push(engine);
   const view = createScene(engine);
-  const { cellAt, width, depth } = Array.isArray(terrain)
-    ? (() => {
-        const { grid } = level(terrain);
-        return { cellAt: terrainAccessor(packGrid(grid)), width: grid.width, depth: grid.depth };
-      })()
-    : terrain;
-  const drawnTerrain = createTerrain(view.scene, width, depth, cellAt);
+  const seen = rendererViewOf(terrain);
+  const { width, depth } = seen.bounds;
+  const casters: AbstractMesh[] = shadows ? view.shadows.getShadowMap()!.renderList! : [];
+  const drawnTerrain = createTerrain(view.scene, width, depth, casters);
+  drawnTerrain.receive(seen, 0);
   const layer = createUnitLayer(view.scene, view.camera, unitTypes, visuals);
-  if (shadows) view.shadows.getShadowMap()!.renderList!.push(...drawnTerrain.casters, ...layer.casters);
+  casters.push(...layer.casters);
   const state: CameraState = { target: { x: 3.5, z: 3.5 }, cellsVisible: 2, facing: 0, turns: [], turnMs: 0, ...camera };
   applyCamera(view.camera, state, W / H);
   const project = (x: number, y: number, z: number) =>
@@ -63,6 +60,7 @@ function stage({ terrain = Array(7).fill('.......'), camera = {}, unitTypes = sh
   /** Draws `units`, renders a frame and returns its pixels. */
   async function shot(units: readonly DrawnUnit[]) {
     layer.draw(units);
+    drawnTerrain.draw(FOG_FADE_MS, { x0: 0, x1: width, z0: 0, z1: depth }); // the fog faded in
     await withTimeout(view.scene.whenReadyAsync(), 'unit materials never became ready (shader compile error?)');
     view.scene.render();
     const pixels = (await engine.readPixels(0, 0, W, H)) as Uint8Array;
@@ -355,8 +353,8 @@ describe('unit fill rendering in Chromium', () => {
 
   test('T41.7 a unit placed at Y = −0.5 next to a void edge draws no pixels', async () => {
     // Floor only on the far side: the unit's cell and everything toward the camera is unexplored void.
-    const cellAt = (c: Cell) => (c.i < 0 || c.j < 0 || c.i >= 7 || c.j >= 7 || (c.i < 4 && c.j < 4) ? null : { height: height(0) });
-    const s = stage({ terrain: { cellAt, width: 7, depth: 7 }, shadows: false });
+    const terrain = ['????...', '????...', '????...', '????...', '.......', '.......', '.......'];
+    const s = stage({ terrain, shadows: false });
     const sunk = unitAt(FixtureShape.Cube, 3.5, 3.5, { y: -0.5, scale: 0.3 });
     const empty = await s.shot([]);
     // Drawn, it would show: there is void in front of it, and partly raised it does draw.

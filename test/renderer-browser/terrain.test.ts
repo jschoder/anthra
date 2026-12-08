@@ -1,41 +1,58 @@
-import { Color3, Engine, Matrix, Vector3 } from '@babylonjs/core';
-import { afterEach, describe, expect, test } from 'vitest';
+import { Color3, Engine, Matrix, RawTexture, Vector3 } from '@babylonjs/core';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene';
 import { type CameraState, groundAxes, panBounds } from '../../src/renderer/camera';
-import { BLOCK_HEIGHT, terrainAccessor } from '../../src/renderer/terrain';
+import { FOG_FADE_MS } from '../../src/renderer/fog';
+import { groundOnScreen } from '../../src/renderer/renderer';
+import { BLOCK_HEIGHT, TERRAIN_CHUNK } from '../../src/renderer/terrain';
 import { createTerrain } from '../../src/renderer/terrainMesh';
-import { packGrid } from '../../src/sim/grid';
-import { level } from '../fixtures/world';
+import { rendererViewOf } from '../fixtures/rendererView';
 
 const [W, H] = [400, 300];
 const engines: Engine[] = [];
 afterEach(() => engines.splice(0).forEach((e) => e.dispose()));
 
-/** Renders `rows` (string k = X) at `camera`, and returns a pixel reader in screen coordinates (origin top-left). */
-async function render(rows: string[], camera: Partial<CameraState> = {}) {
+/**
+ * Draws `rows` (as `rendererViewOf` reads them, string k = X) at `camera`, the view arrived at time 0.
+ * `frame` renders at wall-clock `now` (default: the fog has faded in) and returns a pixel reader in
+ * screen coordinates (origin top-left).
+ */
+function stage(rows: string[], camera: Partial<CameraState> = {}) {
   const canvas = document.createElement('canvas');
   Object.assign(canvas.style, { width: `${W}px`, height: `${H}px` });
   [canvas.width, canvas.height] = [W, H];
   document.body.append(canvas);
   const engine = new Engine(canvas, true, { preserveDrawingBuffer: true });
   engines.push(engine);
-  const { grid } = level(rows);
+  const seen = rendererViewOf(rows);
   const view = createScene(engine);
-  const terrain = createTerrain(view.scene, grid.width, grid.depth, terrainAccessor(packGrid(grid)));
-  const state: CameraState = { target: { x: grid.width / 2, z: grid.depth / 2 }, cellsVisible: 16, facing: 0, turns: [], turnMs: 0, ...camera };
-  applyCamera(view.camera, state, W / H);
-  await withTimeout(view.scene.whenReadyAsync(), 'terrain materials never became ready (shader compile error?)');
-  view.scene.render();
-  const pixels = (await engine.readPixels(0, 0, W, H)) as Uint8Array;
+  const terrain = createTerrain(view.scene, seen.bounds.width, seen.bounds.depth, []);
+  terrain.receive(seen, 0);
+  let state: CameraState = { target: { x: seen.bounds.width / 2, z: seen.bounds.depth / 2 }, cellsVisible: 16, facing: 0, turns: [], turnMs: 0, ...camera };
   const project = (x: number, y: number, z: number) =>
     Vector3.Project(new Vector3(x, y, z), Matrix.Identity(), view.scene.getTransformMatrix(), view.camera.viewport.toGlobal(W, H));
-  /** RGB at the screen pixel showing world point (x, y, z). Rows in `pixels` run bottom-up. */
-  const at = (x: number, y: number, z: number) => {
-    const p = project(x, y, z);
-    const k = ((H - 1 - Math.floor(p.y)) * W + Math.floor(p.x)) * 4;
-    return [pixels[k]!, pixels[k + 1]!, pixels[k + 2]!];
-  };
-  return { ...view, terrain, state, at, project, pixels };
+  async function frame(now = FOG_FADE_MS) {
+    applyCamera(view.camera, state, W / H);
+    terrain.draw(now, groundOnScreen(state, W / H));
+    await withTimeout(view.scene.whenReadyAsync(), 'terrain materials never became ready (shader compile error?)');
+    view.scene.render();
+    const pixels = (await engine.readPixels(0, 0, W, H)) as Uint8Array;
+    /** RGB at the screen pixel showing world point (x, y, z). Rows in `pixels` run bottom-up. */
+    const at = (x: number, y: number, z: number) => {
+      const p = project(x, y, z);
+      const k = ((H - 1 - Math.floor(p.y)) * W + Math.floor(p.x)) * 4;
+      return [pixels[k]!, pixels[k + 1]!, pixels[k + 2]!];
+    };
+    return { at, pixels };
+  }
+  const moveTo = (camera: Partial<CameraState>) => (state = { ...state, ...camera });
+  return { ...view, terrain, project, frame, moveTo };
+}
+
+/** Draws `rows` at `camera` once the fog has faded in: see `stage`. */
+async function render(rows: string[], camera: Partial<CameraState> = {}) {
+  const s = stage(rows, camera);
+  return { ...s, ...(await s.frame()) };
 }
 
 function withTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
@@ -85,6 +102,53 @@ describe('terrain in Chromium', () => {
           expect(at(...face(b + 0.15, y)), `boundary ${b}, y ${y}, after`).toEqual(here);
         }
       }
+    }
+  });
+
+  test('T41.9 an explored cell outside the visible mask is darker than a visible one and lighter than the void, and an unexplored cell equals the void', async () => {
+    // From X = 0: visible, remembered, unexplored. Floor in the low Z half, blocks in the high.
+    const rows = ['......####', '......####', '::::::====', '::::::====', '??????????', '??????????'];
+    const { at } = await render(rows, { target: { x: 3, z: 5 }, cellsVisible: 12 });
+    const luminance = ([r, g, b]: number[]) => 0.299 * r! + 0.587 * g! + 0.114 * b!;
+    const unexplored = at(4.5, 0, 2.5);
+    expect(closeTo(unexplored, VOID_RGB, 1), `unexplored ${unexplored}`).toBe(true);
+    for (const [name, y, z] of [['floor', 0, 2.5], ['block top', BLOCK_HEIGHT, 7.5]] as const) {
+      const [visible, remembered] = [at(1.5, y, z), at(3.5, y, z)];
+      expect(luminance(remembered), `${name}: remembered ${remembered} vs visible ${visible}`).toBeLessThan(luminance(visible) - 3);
+      expect(luminance(remembered), `${name}: remembered ${remembered} vs void`).toBeGreaterThan(luminance(VOID_RGB) + 3);
+    }
+  });
+
+  test('the first view fades in from void: at its arrival every cell is drawn as void, one fade time later lit', async () => {
+    const s = stage(['....', '.#..', '....']);
+    // Points no block or void frame hides from the camera.
+    const points: [number, number, number][] = [[2.5, 0, 3.5], [1.5, BLOCK_HEIGHT, 1.5]];
+    const atArrival = await s.frame(0);
+    for (const p of points) expect(closeTo(atArrival.at(...p), VOID_RGB, 1), `${p} at arrival`).toBe(true);
+    const faded = await s.frame(FOG_FADE_MS);
+    for (const p of points) expect(closeTo(faded.at(...p), VOID_RGB), `${p} one fade time later`).toBe(false);
+  });
+
+  test('fog textures upload only for chunks on screen: once when a view arrives, once when one comes into view', async () => {
+    const rows = Array.from({ length: 2 * TERRAIN_CHUNK }, () => '....');
+    const s = stage(rows, { target: { x: 3.5, z: 2 } });
+    const update = vi.spyOn(RawTexture.prototype, 'update');
+    const uploads = async () => {
+      update.mockClear();
+      await s.frame();
+      return update.mock.contexts.map((t) => (t as RawTexture).name);
+    };
+    try {
+      expect(await uploads()).toEqual(['fog 0,0']);
+      expect(await uploads()).toEqual([]);
+      s.moveTo({ target: { x: TERRAIN_CHUNK + 36.5, z: 2 } });
+      expect(await uploads()).toEqual(['fog 1,0']);
+      s.terrain.receive(rendererViewOf(rows.map(() => '::::')), 1000);
+      expect(await uploads()).toEqual(['fog 1,0']);
+      s.moveTo({ target: { x: 3.5, z: 2 } });
+      expect(await uploads()).toEqual(['fog 0,0']);
+    } finally {
+      update.mockRestore();
     }
   });
 

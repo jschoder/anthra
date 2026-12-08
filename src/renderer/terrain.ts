@@ -1,5 +1,7 @@
 import { type Cell, cell } from '../sim/coords';
-import { type CellData, type PackedGrid, onMap, packedCellAt } from '../sim/grid';
+import { type CellData, height, onMap } from '../sim/grid';
+import type { RendererView } from './rendererView';
+import type { GroundRect } from './sun';
 
 /** Drawn height of a block (every Blocking cell), and of the void plane around the map. */
 export const BLOCK_HEIGHT = 1;
@@ -11,9 +13,75 @@ export const VOID_FRAME = 2;
 /** Terrain as the Renderer may read it. `null` (unexplored or off-map) draws nothing. */
 export type TerrainAccessor = (c: Cell) => CellData | null;
 
-/** A view's grid as terrain: every cell on the map is explored (fog arrives with ticket 12), off-map is null. */
-export function terrainAccessor(grid: PackedGrid): TerrainAccessor {
-  return (c) => (onMap(grid, c) ? packedCellAt(grid, c) : null);
+/** A view's Terrain memory as terrain ([41]): an explored cell as remembered; unexplored and off-map cells are null. */
+export function terrainAccessor({ bounds, memory }: Pick<RendererView, 'bounds' | 'memory'>): TerrainAccessor {
+  return (c) => {
+    const k = c.i * bounds.depth + c.j;
+    return onMap(bounds, c) && memory.explored[k] === 1 ? { height: height(memory.heights[k]!) } : null;
+  };
+}
+
+/**
+ * Calls `onChange(k)` for each index where `a` and `b` (same length) differ, comparing 4 bytes at a
+ * time ([47]). Both must start at a multiple of 4 in their buffer, as a view's fresh arrays do.
+ */
+export function forEachChange(a: Uint8Array, b: Uint8Array, onChange: (k: number) => void): void {
+  const words = a.length >> 2;
+  const wa = new Uint32Array(a.buffer, a.byteOffset, words);
+  const wb = new Uint32Array(b.buffer, b.byteOffset, words);
+  for (let w = 0; w < words; w++) {
+    if (wa[w] === wb[w]) continue;
+    for (let k = w << 2; k < (w + 1) << 2; k++) if (a[k] !== b[k]) onChange(k);
+  }
+  for (let k = words << 2; k < a.length; k++) if (a[k] !== b[k]) onChange(k);
+}
+
+/** A terrain chunk: Cells cx · TERRAIN_CHUNK … and cz · TERRAIN_CHUNK … on each axis. */
+export interface ChunkIndex {
+  readonly cx: number;
+  readonly cz: number;
+}
+
+/**
+ * The chunks to rebuild for `next` after `prev`, a view of the same map ([41], [47]): each one holding
+ * a cell whose Terrain memory changed, and, for a cell on a chunk border, the chunk across it, whose
+ * block faces look at that cell.
+ */
+export function dirtyChunks(prev: Pick<RendererView, 'memory'>, next: Pick<RendererView, 'bounds' | 'memory'>): ChunkIndex[] {
+  const { width, depth } = next.bounds;
+  const [nx, nz] = [Math.ceil(width / TERRAIN_CHUNK), Math.ceil(depth / TERRAIN_CHUNK)];
+  const dirty = new Map<number, ChunkIndex>();
+  const mark = (cx: number, cz: number) => {
+    if (cx >= 0 && cz >= 0 && cx < nx && cz < nz && !dirty.has(cx * nz + cz)) dirty.set(cx * nz + cz, { cx, cz });
+  };
+  const onChange = (k: number) => {
+    const i = Math.floor(k / depth);
+    const j = k - i * depth;
+    const cx = Math.floor(i / TERRAIN_CHUNK);
+    const cz = Math.floor(j / TERRAIN_CHUNK);
+    mark(cx, cz);
+    if (i % TERRAIN_CHUNK === 0) mark(cx - 1, cz);
+    if (i % TERRAIN_CHUNK === TERRAIN_CHUNK - 1) mark(cx + 1, cz);
+    if (j % TERRAIN_CHUNK === 0) mark(cx, cz - 1);
+    if (j % TERRAIN_CHUNK === TERRAIN_CHUNK - 1) mark(cx, cz + 1);
+  };
+  forEachChange(prev.memory.heights, next.memory.heights, onChange);
+  forEachChange(prev.memory.explored, next.memory.explored, onChange);
+  return [...dirty.values()];
+}
+
+/** The chunks holding a cell of the `width` × `depth` map that `rect` reaches. */
+export function chunksOver(rect: GroundRect, width: number, depth: number): ChunkIndex[] {
+  /** The chunks along one axis whose cells lo..hi reach, if any do. */
+  const span = (lo: number, hi: number, size: number) => {
+    const [first, last] = [Math.max(0, Math.floor(lo)), Math.min(size - 1, Math.floor(hi))];
+    return first > last ? [0, -1] : [Math.floor(first / TERRAIN_CHUNK), Math.floor(last / TERRAIN_CHUNK)];
+  };
+  const [cx0, cx1] = span(rect.x0, rect.x1, width);
+  const [cz0, cz1] = span(rect.z0, rect.z1, depth);
+  const chunks: ChunkIndex[] = [];
+  for (let cx = cx0!; cx <= cx1!; cx++) for (let cz = cz0!; cz <= cz1!; cz++) chunks.push({ cx, cz });
+  return chunks;
 }
 
 /** Quads as vertex data: 4 vertices and 6 indices per quad, flat normals. */

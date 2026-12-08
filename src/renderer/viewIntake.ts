@@ -3,21 +3,21 @@ import { SUB_UNITS } from '../sim/coords';
 import { TICK_MS } from '../sim/match';
 import { HEADING_STEPS, type UnitId } from '../sim/unit';
 import type { UnitTypeRegistry } from '../sim/unitType';
-import type { ViewUnit } from '../sim/view';
+import type { ObservableUnit } from '../sim/view';
 import { type DrawnUnit, drawnUnit } from './drawnUnit';
 import type { FactionColours } from './factionColour';
 
 export interface ViewIntake {
   /** Takes the newest view's units, which arrived at wall-clock `now` (ms). */
-  receive(units: readonly ViewUnit[], now: number): void;
+  receive(units: readonly ObservableUnit[], now: number): void;
   /** The newest view's units as drawn at wall-clock `now`: one Tick behind, Position and Heading interpolated. */
   drawnAt(now: number): DrawnUnit[];
 }
 
 /** Per-unit Renderer state ([30]): the unit in the earlier and in the later of the last two views. */
 interface RendererUnitState {
-  from: ViewUnit;
-  to: ViewUnit;
+  from: ObservableUnit;
+  to: ObservableUnit;
 }
 
 /** `a` to `b` at `t`, in integer sub-units: exact at both ends, and never outside them. */

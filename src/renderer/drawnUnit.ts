@@ -1,5 +1,5 @@
 import { SUB_UNITS } from '../sim/coords';
-import type { ViewUnit } from '../sim/view';
+import type { ObservableUnit } from '../sim/view';
 import { HEADING_STEPS } from '../sim/unit';
 import type { UnitType } from '../sim/unitType';
 import type { FactionColours, Rgb } from './factionColour';
@@ -26,7 +26,7 @@ export const INSTANCE_MATRIX_STRIDE = 16;
 export const INSTANCE_DATA_STRIDE = 4;
 
 /** A view unit at rest, as drawn. Its colour comes from its current `factionId` through the table ([24]). */
-export function drawnUnit(unit: ViewUnit, type: UnitType, colourOf: FactionColours): DrawnUnit {
+export function drawnUnit(unit: ObservableUnit, type: UnitType, colourOf: FactionColours): DrawnUnit {
   return {
     typeId: unit.typeId,
     x: unit.position.x / SUB_UNITS,
