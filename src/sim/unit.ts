@@ -46,7 +46,7 @@ export interface Unit {
   blockedTicks: number;
   /** Waypoint Cells ([34]): the route's turning points, the last one the target; empty without an intent. */
   path: Cell[];
-  /** The Pathing phase re-plans `path` this Tick ([34]): set by a changed intent and by being stuck. */
+  /** The Pathing phase re-plans `path` this Tick ([34]): set by a changed intent, by being stuck and by Conversion. */
   repathPending: boolean;
 }
 
@@ -57,6 +57,8 @@ export interface Units {
   readonly lastId: UnitId;
   /** Throws unless `unit.id` is greater than every id inserted before. */
   insert(unit: Unit): void;
+  /** Removes unit `id` ([18]). Its UnitId stays retired: `lastId` keeps it. */
+  remove(id: UnitId): void;
 }
 
 export function createUnits(): Units {
@@ -71,6 +73,9 @@ export function createUnits(): Units {
       if (!(unit.id > lastId)) throw new Error(`units: UnitId ${unit.id} must be greater than the last inserted id ${lastId}`);
       lastId = unit.id;
       byId.set(unit.id, unit);
+    },
+    remove(id) {
+      byId.delete(id);
     },
   };
 }

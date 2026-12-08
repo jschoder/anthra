@@ -33,25 +33,32 @@ describe('re-path triggers', () => {
   // re-path resets them.
   const corridor = ['.', '.', '.', '.', '.', '.', '.', '.'];
   const base = intentTo(6, 0);
-  /** Steps a unit that wants `base` until its blockedTicks reach 2, then wants `variant`: its blockedTicks before and after. */
-  const pushAgainstBlocker = (variant: MoveIntent) => {
-    const type = fixtureType('Pusher', { behavior: { update: (unit) => ({ moveIntent: unit.blockedTicks >= 2 ? variant : base }) } });
+  /**
+   * Steps a unit of `factionId` that wants `base` until its blockedTicks reach 2, then wants `variant`, converting to
+   * Neutral too if `converts`: its blockedTicks before, and the unit after.
+   */
+  const pushAgainstBlocker = (variant: MoveIntent, factionId = 1, converts = false) => {
+    const type = fixtureType('Pusher', {
+      behavior: {
+        update: (unit) => (unit.blockedTicks >= 2 ? { moveIntent: variant, ...(converts ? { convertToNeutral: true as const } : {}) } : { moveIntent: base }),
+      },
+    });
     const match = matchOf([type, fixtureType('Blocker')], corridor, [
-      { typeId: 'Pusher', x: 500, z: 500 },
+      { typeId: 'Pusher', x: 500, z: 500, factionId },
       { typeId: 'Blocker', x: 3500, z: 500 },
     ]);
     for (let t = 0; t < 100 && firstUnit(match).blockedTicks < 2; t++) match.step();
     const before = firstUnit(match).blockedTicks;
     match.step();
-    return [before, firstUnit(match).blockedTicks];
+    return [before, firstUnit(match)] as const;
   };
 
   test('T34.13 re-issuing an identical intent doesn’t re-path', () => {
     // A re-path would reset blockedTicks: at 2 they must not be due for a stuck re-path yet.
     expect(BLOCKED_REPATH_TICKS).toBeGreaterThan(2);
-    expect(pushAgainstBlocker(base)).toEqual([2, 3]);
+    expect(pushAgainstBlocker(base)).toMatchObject([2, { blockedTicks: 3 }]);
     // fitRadius changes arrival only, not the route.
-    expect(pushAgainstBlocker({ ...base, fitRadius: 100 })).toEqual([2, 3]);
+    expect(pushAgainstBlocker({ ...base, fitRadius: 100 })).toMatchObject([2, { blockedTicks: 3 }]);
   });
 
   test.each([
@@ -61,7 +68,40 @@ describe('re-path triggers', () => {
     ['crowdCost', intentTo(6, 0, { ...plain, crowdCost: 1 })],
   ])('T34.13 changing %s re-paths', (_, variant) => {
     // Pathing resets blockedTicks, then the step is rejected again.
-    expect(pushAgainstBlocker(variant)).toEqual([2, 1]);
+    expect(pushAgainstBlocker(variant)).toMatchObject([2, { blockedTicks: 1 }]);
+  });
+
+  test('T34.17 Pathing clears repathPending and resets blockedTicks', () => {
+    // The changed intent sets repathPending at commit; Pathing clears it and resets blockedTicks, then the step is
+    // rejected again.
+    expect(pushAgainstBlocker(intentTo(7, 0))).toMatchObject([2, { repathPending: false, blockedTicks: 1 }]);
+  });
+
+  test('T34.17 a Conversion sets repathPending', () => {
+    expect(pushAgainstBlocker(base, 1, true)).toMatchObject([2, { factionId: 0, repathPending: false, blockedTicks: 1 }]);
+  });
+
+  test('a Neutral unit asking to convert to Neutral changes no faction, so it does not re-path', () => {
+    expect(pushAgainstBlocker(base, 0, true)).toMatchObject([2, { factionId: 0, blockedTicks: 3 }]);
+  });
+
+  test('T34.17 a converted unit re-paths on Neutral’s Terrain memory in the Tick it converts', () => {
+    // From (0, 1) to (4, 1) on open ground but for a wall at (2, 1) that the unit, seeing only its own Cell, doesn't
+    // know of. Neutral knows the whole map.
+    const pathAfter = (converts: boolean) => {
+      const type = scripted({ 1: { moveIntent: intentTo(4, 1) }, 2: converts ? { convertToNeutral: true } : {} });
+      const match = matchOf([type], ['...', '...', '.#.', '...', '...'], [{ typeId: 'Scripted', x: 500, z: 1500 }]);
+      match.step();
+      expect(firstUnit(match).path).toEqual([cell(4, 1)]);
+      match.step();
+      return firstUnit(match);
+    };
+    expect(pathAfter(false)).toMatchObject({ factionId: 1, path: [cell(4, 1)] });
+    const converted = pathAfter(true);
+    expect(converted).toMatchObject({ factionId: 0, repathPending: false });
+    // Round the wall: the first turning point is beside it.
+    expect(converted.path.length).toBeGreaterThan(1);
+    expect([0, 2]).toContain(converted.path[0]!.j);
   });
 });
 

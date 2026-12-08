@@ -154,6 +154,43 @@ describe('unit vs unit', () => {
     // Control: with unit 1 standing still, the same step is legal.
     expect(scene('Still')[1]).toMatchObject({ position: position(p2.x, p2.z + a), blockedTicks: 0 });
   });
+
+  test('T20.7 a unit at health = 0 blocks a mover in the same tick and is gone the next', () => {
+    // A corridor along X at Z = 0: the mover (unit 1) heads for its far end, through a Neutral blocker (unit 2).
+    // From an alcove off the corridor, unit 3 kills the blocker in Tick `killAt`.
+    const run = (killAt: number) => {
+      const registry = {
+        Mover: fixtureType('Mover', { behavior: mover(cell(5, 0)) }),
+        Blocker: fixtureType('Blocker'),
+        Killer: fixtureType('Killer', {
+          behavior: { update: (_, view) => (view.tick === killAt ? { effects: [{ kind: 'damage', target: 2, amount: 100 }] } : {}) },
+        }),
+      };
+      const units = [
+        { typeId: 'Mover', factionId: 1, position: centerOf(cell(0, 0)) },
+        { typeId: 'Blocker', factionId: 0, position: centerOf(cell(3, 0)) },
+        { typeId: 'Killer', factionId: 1, position: centerOf(cell(6, 1)) },
+      ];
+      return createMatch(registry, level(['.#', '.#', '.#', '.#', '.#', '.#', '..'], 1, units), human(1), 0);
+    };
+    // Control, with no kill: the first Tick whose step is rejected against the blocker.
+    const control = run(0);
+    let k = 0;
+    while (firstUnit(control).blockedTicks === 0 && k < 60) {
+      control.step();
+      k++;
+    }
+    expect(firstUnit(control).blockedTicks).toBe(1);
+    // Killed in that Tick, the blocker still rejects the same step, and is gone at its end.
+    const match = run(k);
+    for (let t = 0; t < k; t++) match.step();
+    expect(firstUnit(match)).toEqual(firstUnit(control));
+    expect(match.observerView().units.map((u) => u.id)).toEqual([1, 3]);
+    // The next Tick, the way is clear.
+    match.step();
+    expect(firstUnit(match).blockedTicks).toBe(0);
+    expect(firstUnit(match).position.x).toBeGreaterThan(firstUnit(control).position.x);
+  });
 });
 
 describe('unit vs Blocking cell', () => {

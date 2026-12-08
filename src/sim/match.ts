@@ -1,6 +1,7 @@
 import { type BehaviourResult, type MoveIntent, validateResult } from './behaviour';
 import { hitsBlocking, unitsOverlap } from './collision';
-import { type FactionId, type MatchConfig, validateConfig } from './config';
+import { type FactionId, type MatchConfig, NEUTRAL, validateConfig } from './config';
+import { resolveEffects } from './effects';
 import type { Faction } from './faction';
 import { refreshTerrainMemory } from './fog';
 import { type Grid, type PackedGrid, copyGrid, packGrid } from './grid';
@@ -11,7 +12,7 @@ import { pathUnits } from './path';
 import { rollTraits } from './traits';
 import { type Unit, type Units, createUnits } from './unit';
 import { type UnitTypeRegistry, validateRegistry } from './unitType';
-import { type FactionView, type ViewUnit, behaviourView, buildFactionView, viewUnit } from './view';
+import { type FactionView, type ObservableUnit, type ViewUnit, behaviourView, buildFactionView, observable, viewUnit } from './view';
 
 export type Tick = number;
 
@@ -33,6 +34,8 @@ export interface ObserverView {
   readonly grid: PackedGrid;
   /** Every unit with every field, in ascending UnitId. */
   readonly units: readonly ViewUnit[];
+  /** Every unit the last Tick's Deaths removed: its Observable fields as it died, in ascending UnitId ([37]). */
+  readonly deaths: readonly ObservableUnit[];
 }
 
 export interface Match {
@@ -54,6 +57,8 @@ export interface SimState {
   /** Indexed by FactionId: Neutral (0), then the player factions. */
   readonly factions: readonly Faction[];
   readonly units: Units;
+  /** The units the last Deaths phase removed: their Observable fields as they died, in ascending UnitId ([30]). */
+  deaths: readonly ObservableUnit[];
 }
 
 export function createMatch(
@@ -73,11 +78,12 @@ export function createMatch(
       // Inputs: ticket 16.
       // Recruitment: ticket 17.
       const results = runBehaviours(registry, state);
-      commit(results);
-      // Effects: tickets 15, 18 and 19.
+      commit(registry, state, results);
+      // Effects: Spawn and Morph are ticket 18's, terrain 19's.
+      resolveEffects(registry, state, results);
       pathUnits(registry, state);
       moveUnits(registry, state);
-      // Deaths: ticket 15.
+      removeDead(registry, state);
       refreshTerrainMemory(registry, state);
       return state.tick;
     },
@@ -91,6 +97,7 @@ export function createMatch(
       tick: state.tick,
       grid: packGrid(grid),
       units: [...units.byId.values()].map((u) => viewUnit(registry, factions, u)),
+      deaths: structuredClone(state.deaths),
     }),
     stateHash() {
       const hasher = createHasher();
@@ -106,6 +113,7 @@ export function createMatch(
         for (const v of terrainMemory.heights) hasher.int(v);
       }
       hasher.plain([...units.byId.values()]);
+      hasher.plain(state.deaths);
       return hasher.digest();
     },
   };
@@ -127,7 +135,7 @@ export function loadSimState(registry: UnitTypeRegistry, level: Level, seed: num
         ? { heights: packGrid(grid).heights, explored: new Uint8Array(cellCount).fill(1) }
         : { heights: new Uint8Array(cellCount), explored: new Uint8Array(cellCount) },
   }));
-  const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed) };
+  const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed), deaths: [] };
   refreshTerrainMemory(registry, state);
   return state;
 }
@@ -150,9 +158,12 @@ function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [
 /**
  * Commit: applies every result at once. A state and an intent are copied in, so no Behaviour keeps a handle on
  * sim state. Any intent written, null (a cancel) included, empties `moveOutcome`; one that routes differently from
- * the unit's current intent sets `repathPending` ([34]). The other fields take effect with the tickets that build them.
+ * the unit's current intent sets `repathPending` ([34]). A Conversion to Neutral ([23]) clamps health to the unit's
+ * Neutral max, clears `flagAssignment` and sets `repathPending`, for Neutral's Terrain memory ([34]); the UnitId and
+ * Traits stay. A Neutral unit asking for it changes no faction, so nothing happens. The other fields take effect
+ * with the tickets that build them.
  */
-function commit(results: readonly (readonly [Unit, BehaviourResult])[]): void {
+function commit(registry: UnitTypeRegistry, state: SimState, results: readonly (readonly [Unit, BehaviourResult])[]): void {
   for (const [unit, result] of results) {
     if (result.state !== undefined) unit.state = structuredClone(result.state);
     if (result.moveIntent !== undefined) {
@@ -160,7 +171,23 @@ function commit(results: readonly (readonly [Unit, BehaviourResult])[]): void {
       unit.moveIntent = structuredClone(result.moveIntent);
       unit.moveOutcome = null;
     }
+    if (result.convertToNeutral && unit.factionId !== NEUTRAL) {
+      unit.factionId = NEUTRAL;
+      unit.health = Math.min(unit.health, registry[unit.typeId]!.maxHealth(state.factions[NEUTRAL]!));
+      unit.flagAssignment = null;
+      unit.repathPending = true;
+    }
   }
+}
+
+/**
+ * Deaths ([18], [20], [30]): every unit at health 0 is removed, and kept as its Observable fields for the views'
+ * `deaths`. Until now it moved and blocked like any other.
+ */
+function removeDead(registry: UnitTypeRegistry, state: SimState): void {
+  const dead = [...state.units.byId.values()].filter((u) => u.health === 0);
+  state.deaths = dead.map((u) => observable(viewUnit(registry, state.factions, u)));
+  for (const unit of dead) state.units.remove(unit.id);
 }
 
 /** Two intents plan the same Path: both null, or the same target and PathStyle ([34]). `fitRadius` only affects arrival. */

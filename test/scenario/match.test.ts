@@ -11,10 +11,10 @@ describe('Match skeleton', () => {
   test('a Match starts at Tick 0, steps Tick by Tick and shows its Grid in the Observer view', () => {
     const lvl = level(['.#', '..', '#.']);
     const match = createMatch(fixtureRegistry, lvl, { factions: [] }, 7);
-    expect(match.observerView()).toEqual({ tick: 0, grid: packGrid(lvl.grid), units: [] });
+    expect(match.observerView()).toEqual({ tick: 0, grid: packGrid(lvl.grid), units: [], deaths: [] });
     expect(match.step()).toBe(1);
     expect(match.step()).toBe(2);
-    expect(match.observerView()).toEqual({ tick: 2, grid: packGrid(lvl.grid), units: [] });
+    expect(match.observerView()).toEqual({ tick: 2, grid: packGrid(lvl.grid), units: [], deaths: [] });
   });
 
   test('the Observer view is a snapshot: changing it leaves the Match unchanged', () => {
@@ -66,6 +66,7 @@ describe('Match skeleton', () => {
       visible: new Uint8Array([0, 0]),
       ownUnits: [],
       visibleOthers: [],
+      deaths: [],
     });
     expect([0, 1, 2].map((id) => match.factionView(id))).toEqual([view(0, 1), view(1, 0), view(2, 0)]);
   });
@@ -120,6 +121,22 @@ describe('Match skeleton', () => {
         expect(hashWith({})).toBe(base);
         expect(hashWith({ maxHealth: () => 99 })).not.toBe(base);
         expect(hashWith({ initialState: () => ({ ammo: 3 }) })).not.toBe(hashWith({ initialState: () => ({ ammo: 4 }) }));
+      });
+
+      test("the last Tick's deaths change it", () => {
+        // Unit 1 kills unit 2 in Tick 1: after it, the Matches differ only in the dead unit's Heading.
+        const killer = fixtureType('Killer', { behavior: { update: (_, view) => (view.tick === 1 ? { effects: [{ kind: 'damage', target: 2, amount: 100 }] } : {}) } });
+        const run = (heading: number) => {
+          const units = [{ ...blocker(500, 500), typeId: 'Killer', factionId: 1 }, { ...blocker(1500, 1500), heading }];
+          const match = createMatch({ ...fixtureRegistry, Killer: killer }, level(['..', '..'], 1, units), { factions: [{ id: 1, player: 'human' }] }, 42);
+          match.step();
+          const afterDeath = match.stateHash();
+          match.step();
+          return [afterDeath, match.stateHash()];
+        };
+        const [a, b] = [run(0), run(1)];
+        expect(a[0]).not.toBe(b[0]);
+        expect(a[1]).toBe(b[1]);
       });
 
       test('starting Tech state and Doctrine change it, and key order in them does not', () => {

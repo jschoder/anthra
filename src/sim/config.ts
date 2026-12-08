@@ -1,6 +1,9 @@
 /** 0 = Neutral, players 1..N. */
 export type FactionId = number;
 
+/** The one Neutral faction ([23]). */
+export const NEUTRAL: FactionId = 0;
+
 /** An AI Player by registry id, with its settings. */
 export interface AiBinding {
   readonly ai: string;

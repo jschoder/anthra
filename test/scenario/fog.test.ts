@@ -63,6 +63,24 @@ describe('fog in a Match', () => {
     }
   });
 
+  test('T26.6 a faction that loses all its units keeps its Terrain memory', () => {
+    // Faction 1's only unit, an Eye, is killed in Tick 1 by a faction-2 unit that sees only its own Cell.
+    const registry = {
+      Eye: fixtureType('Eye', { sightRange: () => 2 }),
+      Killer: fixtureType('Killer', { behavior: { update: () => ({ effects: [{ kind: 'damage', target: 1, amount: 100 }] }) } }),
+    };
+    const match = createMatch(registry, level(corridor, 2, [at('Eye', 1, 1, 3), at('Killer', 2, 2, 7)]), human(1, 2), 0);
+    const { memory } = match.factionView(1);
+    expect(count(memory.explored)).toBeGreaterThan(1);
+    for (let t = 1; t <= 3; t++) {
+      match.step();
+      const view = match.factionView(1);
+      expect(view.ownUnits, `Tick ${t}`).toEqual([]);
+      expect(count(view.visible), `Tick ${t}`).toBe(0);
+      expect(view.memory, `Tick ${t}`).toEqual(memory);
+    }
+  });
+
   test('T26.8 Terrain memory is in the hashed sim state: Matches that differ only in what a faction remembers hash differently', () => {
     const withSight = (r: number) => createMatch({ Eye: fixtureType('Eye', { sightRange: () => r }) }, level(corridor, 1, [at('Eye', 1, 1, 3)]), human(1), 0);
     const blind = withSight(0);

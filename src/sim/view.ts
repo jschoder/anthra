@@ -1,5 +1,5 @@
 import type { FactionId } from './config';
-import { type Cell, cellOf } from './coords';
+import { type Cell, type Position, cellOf } from './coords';
 import type { Faction, TerrainMemory } from './faction';
 import { visibleSet } from './fog';
 import { type CellData, OFF_MAP, height, onMap } from './grid';
@@ -31,6 +31,11 @@ export interface FactionView {
   readonly ownUnits: readonly ViewUnit[];
   /** Other factions' units whose Cell is visible, with Observable fields only, in ascending UnitId. */
   readonly visibleOthers: readonly ObservableUnit[];
+  /**
+   * The units the last Tick's Deaths removed whose Cell is in this view's Visible set: their Observable fields as
+   * they died, at health 0, in ascending UnitId ([30]). No other unit in any view is ever at health 0.
+   */
+  readonly deaths: readonly ObservableUnit[];
 }
 
 /** What a Behaviour sees: its faction's start-of-Tick view, plus its own draws for the Tick ([22], [37]). */
@@ -44,6 +49,12 @@ export function viewUnit(registry: UnitTypeRegistry, factions: readonly Faction[
   return { ...structuredClone(unit), maxHealth: registry[unit.typeId]!.maxHealth(factions[unit.factionId]!) };
 }
 
+/** `unit`'s Observable fields ([29]): what other factions see of it. */
+export function observable(unit: ViewUnit): ObservableUnit {
+  const { id, typeId, factionId, position, heading, speed, health, maxHealth } = unit;
+  return { id, typeId, factionId, position, heading, speed, health, maxHealth };
+}
+
 /**
  * The one view-construction function ([22], [37]): `factionId`'s view of `state`, for its Player and,
  * at the start of the Behaviours phase, for its units' Behaviours. A snapshot: it shares nothing with `state`.
@@ -52,17 +63,15 @@ export function buildFactionView(registry: UnitTypeRegistry, state: SimState, fa
   const { width, depth } = state.grid;
   const visible = visibleSet(registry, state, factionId);
   const memory = state.factions[factionId]!.terrainMemory;
+  const seen = (p: Position) => {
+    const { i, j } = cellOf(p);
+    return visible[i * depth + j] === 1;
+  };
   const ownUnits: ViewUnit[] = [];
   const visibleOthers: ObservableUnit[] = [];
   for (const unit of state.units.byId.values()) {
-    if (unit.factionId === factionId) {
-      ownUnits.push(viewUnit(registry, state.factions, unit));
-      continue;
-    }
-    const { i, j } = cellOf(unit.position);
-    if (!visible[i * depth + j]) continue;
-    const { id, typeId, factionId: owner, position, heading, speed, health, maxHealth } = viewUnit(registry, state.factions, unit);
-    visibleOthers.push({ id, typeId, factionId: owner, position, heading, speed, health, maxHealth });
+    if (unit.factionId === factionId) ownUnits.push(viewUnit(registry, state.factions, unit));
+    else if (seen(unit.position)) visibleOthers.push(observable(viewUnit(registry, state.factions, unit)));
   }
   return {
     tick: state.tick,
@@ -72,6 +81,7 @@ export function buildFactionView(registry: UnitTypeRegistry, state: SimState, fa
     visible,
     ownUnits,
     visibleOthers,
+    deaths: structuredClone(state.deaths.filter((u) => seen(u.position))),
   };
 }
 
