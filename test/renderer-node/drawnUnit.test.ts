@@ -26,6 +26,7 @@ const viewUnit = (fields: Partial<ViewUnit> = {}): ViewUnit => ({
   moveIntent: null,
   moveOutcome: null,
   speed: 0,
+  blockedTicks: 0,
   path: [],
   ...fields,
 });

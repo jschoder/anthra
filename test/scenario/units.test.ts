@@ -23,9 +23,9 @@ describe('units placed by the Level', () => {
     ]);
     const { units } = createMatch(registry, lvl, human(1), 9).observerView();
     expect(units.map(({ traits: _, maxHealth: __, ...u }) => u)).toEqual([
-      { id: 1, typeId: 'Stateful', factionId: 1, position: position(500, 500), health: 70, heading: 1024, flagAssignment: null, state: { phase: 'idle', count: 0 }, moveIntent: null, moveOutcome: null, speed: 0, path: [] },
-      { id: 2, typeId: 'Plain', factionId: 0, position: position(1500, 2500), health: 40, heading: 0, flagAssignment: null, state: {}, moveIntent: null, moveOutcome: null, speed: 0, path: [] },
-      { id: 3, typeId: 'Stateful', factionId: 0, position: position(500, 3500), health: 70, heading: 0, flagAssignment: null, state: { phase: 'idle', count: 0 }, moveIntent: null, moveOutcome: null, speed: 0, path: [] },
+      { id: 1, typeId: 'Stateful', factionId: 1, position: position(500, 500), health: 70, heading: 1024, flagAssignment: null, state: { phase: 'idle', count: 0 }, moveIntent: null, moveOutcome: null, speed: 0, blockedTicks: 0, path: [] },
+      { id: 2, typeId: 'Plain', factionId: 0, position: position(1500, 2500), health: 40, heading: 0, flagAssignment: null, state: {}, moveIntent: null, moveOutcome: null, speed: 0, blockedTicks: 0, path: [] },
+      { id: 3, typeId: 'Stateful', factionId: 0, position: position(500, 3500), health: 70, heading: 0, flagAssignment: null, state: { phase: 'idle', count: 0 }, moveIntent: null, moveOutcome: null, speed: 0, blockedTicks: 0, path: [] },
     ]);
   });
 

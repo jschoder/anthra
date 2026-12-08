@@ -1,6 +1,6 @@
 import { HALF_TURN } from '../../src/sim/angle';
 import type { Match } from '../../src/sim/match';
-import { accel, alignOk, decel, turnRate } from '../../src/sim/movement';
+import { MAX_STEP, accel, alignOk, decel, turnRate } from '../../src/sim/movement';
 
 /** The lightest weight a type of `radius` may have: below it, `accel` breaks the alignment bound ([34]). */
 export function lightestWeight(radius: number): number {
@@ -27,3 +27,6 @@ export function ticksToOutcome(match: Match, limit: number): number | null {
  */
 export const arrivalBudget = (weight: number, cap: number, dist: number) =>
   2 * (Math.ceil(HALF_TURN / turnRate(weight)) + Math.ceil(cap / accel(weight)) + Math.ceil(cap / decel(weight)) + Math.ceil(dist / cap));
+
+/** The smallest `collisionRadius` the step cap allows: `MAX_STEP + 1 < 2 · radius` (ADR 0008). */
+export const SMALLEST_RADIUS = Math.floor((MAX_STEP + 1) / 2) + 1;

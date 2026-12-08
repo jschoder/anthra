@@ -178,6 +178,7 @@ function placeUnits(registry: UnitTypeRegistry, level: Level, grid: Grid, factio
       moveIntent: null,
       moveOutcome: null,
       speed: 0,
+      blockedTicks: 0,
       path: [],
     });
   });

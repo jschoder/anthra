@@ -24,7 +24,7 @@ export enum MoveOutcome {
   Unreachable = 'Unreachable',
 }
 
-/** A unit: plain serialisable data ([18]). `blockedTicks` and `repathPending` arrive with tickets 10 and 14. */
+/** A unit: plain serialisable data ([18]). `repathPending` arrives with ticket 14. */
 export interface Unit {
   readonly id: UnitId;
   /** Changes only by Morph. */
@@ -42,6 +42,8 @@ export interface Unit {
   moveOutcome: MoveOutcome | null;
   /** Sub-units per Tick, ≥ 0. */
   speed: number;
+  /** Consecutive rejected steps ([19]). */
+  blockedTicks: number;
   /** Waypoint Cells, the last one the target; empty without an intent. Until Pathing (ticket 14), the target alone. */
   path: Cell[];
 }

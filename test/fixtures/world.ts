@@ -4,6 +4,9 @@ import type { UnitId } from '../../src/sim/unit';
 import type { UnitTypeRegistry } from '../../src/sim/unitType';
 import { type BehaviourView, type ViewUnit, behaviourView, buildFactionView } from '../../src/sim/view';
 
+/** A Match config binding each of `ids` to a human Player. */
+export const human = (...ids: number[]) => ({ factions: ids.map((id) => ({ id, player: 'human' as const })) });
+
 const HEIGHTS: Record<string, number> = { '.': 0, '#': 1 };
 
 /**

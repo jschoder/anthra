@@ -15,6 +15,7 @@ const unit = (id: UnitId): Unit => ({
   moveIntent: null,
   moveOutcome: null,
   speed: 0,
+  blockedTicks: 0,
   path: [],
 });
 

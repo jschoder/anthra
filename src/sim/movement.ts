@@ -1,6 +1,8 @@
 import { QUARTER_TURN, bearing, displacement, turnDelta } from './angle';
-import { cellOf, centerOf, position } from './coords';
+import { type UnitIndex, createUnitIndex, hitsBlocking } from './collision';
+import { type Position, cellOf, centerOf, position } from './coords';
 import type { Faction } from './faction';
+import type { Grid } from './grid';
 import type { SimState } from './match';
 import { HEADING_STEPS, MoveOutcome, type Unit } from './unit';
 import type { UnitType, UnitTypeRegistry } from './unitType';
@@ -68,15 +70,19 @@ export function checkStepBounds(maxStep: number, probeStep: number, minRadius: n
 
 /**
  * The Movement phase ([19], ADR 0007): each unit, in ascending UnitId, steers toward the centre of its Path's next
- * Cell, moving along its Heading while it turns. Without an intent it coasts to a stop. It stops `Arrived` at speed 0
- * inside its target cell. Collision arrives with ticket 10.
+ * Cell, moving along its Heading while it turns, and slowing for what its probes find ahead. Without an intent it
+ * coasts to a stop. A step whose end point collides is rejected; each committed step counts for the units after it
+ * ([20], [21], ADR 0008). It stops `Arrived` at speed 0 inside its target cell.
  */
 export function moveUnits(registry: UnitTypeRegistry, state: SimState): void {
-  for (const unit of state.units.byId.values()) moveUnit(registry[unit.typeId]!, unit, state.factions[unit.factionId]!);
+  const index = createUnitIndex(state.units.byId.values(), (unit) => registry[unit.typeId]!.collisionRadius);
+  for (const unit of state.units.byId.values()) moveUnit(registry[unit.typeId]!, unit, state.factions[unit.factionId]!, state.grid, index);
 }
 
-function moveUnit(type: UnitType, unit: Unit, faction: Faction): void {
-  const { weight } = type;
+function moveUnit(type: UnitType, unit: Unit, faction: Faction, grid: Grid, index: UnitIndex): void {
+  const { weight, collisionRadius: r } = type;
+  // The one collision check, for steps and probes alike ([20], [21]).
+  const blocked = (p: Position) => hitsBlocking(grid, p, r) || index.overlapsUnit(p, r, unit.id);
   let desired = 0;
   if (unit.moveIntent) {
     const goal = centerOf(unit.path[0]!);
@@ -88,10 +94,19 @@ function moveUnit(type: UnitType, unit: Unit, faction: Faction): void {
     unit.heading = (unit.heading + Math.max(-rate, Math.min(rate, delta))) & (HEADING_STEPS - 1);
     const cap = Math.min(maxSpeed(type, unit, faction), MAX_STEP);
     desired = Math.min(brakingLimit(dx * dx + dz * dz, decel(weight), cap), turnLimit(Math.abs(delta), cap, stopTurnAngle(weight)));
+    desired = obstacleLimit(unit, desired, decel(weight), blocked);
   }
   unit.speed = unit.speed < desired ? Math.min(desired, unit.speed + accel(weight)) : Math.max(desired, unit.speed - decel(weight));
   const { dx, dz } = displacement(unit.speed, unit.heading);
-  unit.position = position(unit.position.x + dx, unit.position.z + dz);
+  const end = position(unit.position.x + dx, unit.position.z + dz);
+  // Rejected: Position kept, speed 0; the turn stands. A speed-0 step ends where the unit stands, so it commits.
+  if (blocked(end)) {
+    unit.speed = 0;
+    unit.blockedTicks++;
+  } else {
+    index.move(unit, end);
+    unit.blockedTicks = 0;
+  }
   const target = unit.moveIntent?.target;
   const here = cellOf(unit.position);
   if (target && unit.speed === 0 && here.i === target.i && here.j === target.j) {
@@ -128,6 +143,19 @@ function brakingLimit(distSq: number, braking: number, cap: number): number {
     else high = mid - 1;
   }
   return low;
+}
+
+/**
+ * Anticipation ([19]): `desired`, lowered to the braking limit for the first probe along Heading that collides.
+ * Probes sit every PROBE_STEP while short of the stopping distance from `desired`: a hit at or past it can't lower it.
+ */
+function obstacleLimit(unit: Unit, desired: number, braking: number, blocked: (p: Position) => boolean): number {
+  const stopping = stoppingDistance(desired, braking);
+  for (let d = PROBE_STEP; d < stopping; d += PROBE_STEP) {
+    const { dx, dz } = displacement(d, unit.heading);
+    if (blocked(position(unit.position.x + dx, unit.position.z + dz))) return brakingLimit(d * d, braking, desired);
+  }
+  return desired;
 }
 
 /** `cap` at a straight-ahead target, falling linearly to 0 at `stopAngle` and beyond ([19]): a sharp turn brakes. */
