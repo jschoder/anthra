@@ -1,4 +1,4 @@
-import { type BehaviourResult, validateResult } from './behaviour';
+import { type BehaviourResult, type MoveIntent, validateResult } from './behaviour';
 import { hitsBlocking, unitsOverlap } from './collision';
 import { type FactionId, type MatchConfig, validateConfig } from './config';
 import type { Faction } from './faction';
@@ -7,6 +7,7 @@ import { type Grid, type PackedGrid, copyGrid, packGrid } from './grid';
 import { createHasher } from './hash';
 import type { Level } from './level';
 import { moveUnits } from './movement';
+import { pathUnits } from './path';
 import { rollTraits } from './traits';
 import { type Unit, type Units, createUnits } from './unit';
 import { type UnitTypeRegistry, validateRegistry } from './unitType';
@@ -74,7 +75,7 @@ export function createMatch(
       const results = runBehaviours(registry, state);
       commit(results);
       // Effects: tickets 15, 18 and 19.
-      // Pathing: ticket 14.
+      pathUnits(registry, state);
       moveUnits(registry, state);
       // Deaths: ticket 15.
       refreshTerrainMemory(registry, state);
@@ -148,18 +149,31 @@ function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [
 
 /**
  * Commit: applies every result at once. A state and an intent are copied in, so no Behaviour keeps a handle on
- * sim state. Any intent written, null (a cancel) included, empties `moveOutcome`; until Pathing (ticket 14) the
- * Path is the target cell alone. The other fields take effect with the tickets that build them.
+ * sim state. Any intent written, null (a cancel) included, empties `moveOutcome`; one that routes differently from
+ * the unit's current intent sets `repathPending` ([34]). The other fields take effect with the tickets that build them.
  */
 function commit(results: readonly (readonly [Unit, BehaviourResult])[]): void {
   for (const [unit, result] of results) {
     if (result.state !== undefined) unit.state = structuredClone(result.state);
     if (result.moveIntent !== undefined) {
+      if (!sameRoute(unit.moveIntent, result.moveIntent)) unit.repathPending = true;
       unit.moveIntent = structuredClone(result.moveIntent);
       unit.moveOutcome = null;
-      unit.path = unit.moveIntent ? [unit.moveIntent.target] : [];
     }
   }
+}
+
+/** Two intents plan the same Path: both null, or the same target and PathStyle ([34]). `fitRadius` only affects arrival. */
+function sameRoute(a: MoveIntent | null, b: MoveIntent | null): boolean {
+  if (!a || !b) return a === b;
+  const [s, t] = [a.style, b.style];
+  return (
+    a.target.i === b.target.i &&
+    a.target.j === b.target.j &&
+    s.fogCost === t.fogCost &&
+    s.dangerCost === t.dangerCost &&
+    s.crowdCost === t.crowdCost
+  );
 }
 
 /**
@@ -195,6 +209,7 @@ function placeUnits(registry: UnitTypeRegistry, level: Level, grid: Grid, factio
       speed: 0,
       blockedTicks: 0,
       path: [],
+      repathPending: false,
     });
   });
   return units;

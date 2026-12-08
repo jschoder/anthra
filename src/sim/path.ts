@@ -1,11 +1,51 @@
 import type { MoveIntent, PathStyle } from './behaviour';
 import { circleHitsCell } from './collision';
+import type { FactionId } from './config';
 import { type Cell, type Position, SUB_UNITS, cell, cellOf, centerOf } from './coords';
 import type { Faction } from './faction';
 import { sightRange } from './fog';
-import type { Unit, UnitId } from './unit';
-import type { UnitType } from './unitType';
-import type { FactionView } from './view';
+import type { SimState } from './match';
+import { MoveOutcome, type Unit, type UnitId } from './unit';
+import type { UnitType, UnitTypeRegistry } from './unitType';
+import { type FactionView, buildFactionView } from './view';
+
+/** Consecutive rejected steps after which a unit is stuck and re-paths ([19], [34]). Tuning. */
+export const BLOCKED_REPATH_TICKS = 10;
+
+/**
+ * The Pathing phase ([34], ADR 0014): each unit with `repathPending`, in ascending UnitId, has the flag cleared and,
+ * with an intent, gets a fresh Path planned on its faction's view of the state at the start of the phase, and its
+ * `blockedTicks` reset; without one, its Path is just emptied. No route ends the intent `Unreachable`. A unit whose
+ * `blockedTicks` reached `BLOCKED_REPATH_TICKS` is stuck, whatever else set its flag: its query is a stuck one.
+ */
+export function pathUnits(registry: UnitTypeRegistry, state: SimState): void {
+  // Pathing moves no unit and changes no speed, and queries read nothing else of units, so a view built on first use
+  // routes as one built at the start of the phase.
+  const views = new Map<FactionId, FactionView>();
+  for (const unit of state.units.byId.values()) {
+    if (!unit.repathPending) continue;
+    unit.repathPending = false;
+    const intent = unit.moveIntent;
+    if (!intent) {
+      unit.path = [];
+      continue;
+    }
+    const stuck = unit.blockedTicks >= BLOCKED_REPATH_TICKS;
+    unit.blockedTicks = 0;
+    const type = registry[unit.typeId]!;
+    const faction = state.factions[unit.factionId]!;
+    let view = views.get(faction.id);
+    if (!view) views.set(faction.id, (view = buildFactionView(registry, state, faction.id)));
+    const route = findRoute(view, { unit, intent, dangerRadius: dangerRadius(type, unit, faction), stuck });
+    if (route.cells) {
+      unit.path = pullString(view, route.cells, type.collisionRadius);
+    } else {
+      unit.moveIntent = null;
+      unit.path = [];
+      unit.moveOutcome = MoveOutcome.Unreachable;
+    }
+  }
+}
 
 /**
  * How far from a cell, in cells, a hostile unit makes it dangerous for `unit` to step into ([34]): for now its
@@ -124,6 +164,11 @@ export interface RouteQuery {
   readonly intent: Pick<MoveIntent, 'target' | 'style'>;
   /** The unit's `dangerRadius`, in cells. */
   readonly dangerRadius: number;
+  /**
+   * A stuck re-path ([34]): a Cell holding the centre of a stationary (speed 0) other unit in the view also blocks,
+   * the unit's own Cell aside. These obstacles shape the route only: string-pulling still sweeps terrain alone.
+   */
+  readonly stuck?: boolean;
 }
 
 /** A query's outcome: how many cells it expanded, and the route with its cost, or null if unreachable as far as the faction knows. */
@@ -133,14 +178,25 @@ export type Route = { readonly expanded: number } & ({ readonly cells: Cell[]; r
  * A minimum-cost route ([34]) for `query.unit` to its target on `view`'s Terrain memory: 8-connected, with no corner
  * cutting, from the unit's Cell to the target, both included. A step into Cell c costs
  * `floor(b · m(c) / 1000) + dangerCost · danger(c) + crowdCost · crowd(c)`, where `m(c)` is `fogCost` for an unexplored
- * cell and 1000 otherwise. A known Blocking target is unreachable at once.
+ * cell and 1000 otherwise. A known Blocking target, or in a stuck query a held one (overcrowded), is unreachable at once.
  *
  * A* with a consistent heuristic, so each cell is expanded at most once, which is asserted: at most `width × depth`.
  */
-export function findRoute(view: FactionView, { unit, intent: { target, style }, dangerRadius }: RouteQuery): Route {
-  if (blocks(view, target.i, target.j)) return { cells: null, expanded: 0 };
+export function findRoute(view: FactionView, { unit, intent: { target, style }, dangerRadius, stuck = false }: RouteQuery): Route {
   const { depth } = view.bounds;
   const size = view.bounds.width * depth;
+  const start = cellOf(unit.position);
+  const held = new Uint8Array(size);
+  if (stuck) {
+    for (const u of [...view.ownUnits, ...view.visibleOthers]) {
+      const c = cellOf(u.position);
+      if (u.id !== unit.id && u.speed === 0) held[c.i * depth + c.j] = 1;
+    }
+    held[start.i * depth + start.j] = 0;
+  }
+  // Known Blocking, or held by a stationary unit in a stuck query; `blocks` rules out off-map before the index.
+  const blocked = (i: number, j: number) => blocks(view, i, j) || held[i * depth + j] === 1;
+  if (blocked(target.i, target.j)) return { cells: null, expanded: 0 };
   const { explored } = view.memory;
   const unitCost = unitCosts(view, unit.id, style, dangerRadius);
   // Octile distance at the cheapest step costs: consistent, since every step costs at least that ([34]).
@@ -155,7 +211,6 @@ export function findRoute(view: FactionView, { unit, intent: { target, style }, 
   const from = new Int32Array(size).fill(-1);
   const closed = new Uint8Array(size);
   const open: Entry[] = [];
-  const start = cellOf(unit.position);
   best[start.i * depth + start.j] = 0;
   push(open, { i: start.i, j: start.j, g: 0, h: estimate(start.i, start.j) });
   let expanded = 0;
@@ -171,7 +226,7 @@ export function findRoute(view: FactionView, { unit, intent: { target, style }, 
     for (const [di, dj] of STEPS) {
       const [ni, nj] = [i + di, j + dj];
       const diagonal = di !== 0 && dj !== 0;
-      if (blocks(view, ni, nj) || (diagonal && (blocks(view, ni, j) || blocks(view, i, nj)))) continue;
+      if (blocked(ni, nj) || (diagonal && (blocked(ni, j) || blocked(i, nj)))) continue;
       const nk = ni * depth + nj;
       const cost = g + scaled(diagonal ? DIAGONAL : ORTHOGONAL, explored[nk] ? 1000 : style.fogCost) + unitCost[nk]!;
       if (cost < best[nk]!) {

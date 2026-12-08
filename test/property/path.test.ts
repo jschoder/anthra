@@ -19,8 +19,8 @@ const MAX_SIZE = 9;
 /**
  * A random scene: a Grid up to MAX_SIZE × MAX_SIZE with about a quarter of its cells Blocking; per cell a memory code (0–1 unexplored,
  * 2 remembered Blocking, 3–5 remembered walkable), stale or not; up to 8 units of factions 0..2 in distinct walkable
- * cells, anywhere inside their cell, each seeing 0..MAX_R cells; and a query for the first one: a target on the map
- * or just off it, a PathStyle, a danger radius and a collision radius.
+ * cells, anywhere inside their cell, each seeing 0..MAX_R cells, moving or not; and a query for the first one: a target
+ * on the map or just off it, a PathStyle, a danger radius, a collision radius, and whether it is a stuck re-path.
  */
 const scenes = fc
   .record({ width: fc.integer({ min: 1, max: MAX_SIZE }), depth: fc.integer({ min: 1, max: MAX_SIZE }) })
@@ -40,6 +40,7 @@ const scenes = fc
           // A radius-250 unit stays inside its cell, so it never penetrates a neighbour or overlaps another unit.
           dx: fc.integer({ min: -250, max: 250 }),
           dz: fc.integer({ min: -250, max: 250 }),
+          moving: fc.boolean(),
         }),
         { selector: (p) => p.cell, minLength: 1, maxLength: 8 },
       ),
@@ -47,6 +48,7 @@ const scenes = fc
       style: fc.record({ fogCost: cost(1), dangerCost: cost(0), crowdCost: cost(0) }),
       dangerRadius: fc.integer({ min: 0, max: MAX_R }),
       radius: fc.integer({ min: 1, max: MAX_RADIUS }),
+      stuck: fc.boolean(),
     });
   });
 
@@ -65,6 +67,7 @@ function load(scene: Scene, memory: boolean): SimState {
     position: { x: 1000 * Math.floor(p.cell / depth) + 500 + p.dx, z: 1000 * (p.cell % depth) + 500 + p.dz },
   }));
   const state = world(eyes, rows, 2, units);
+  placements.forEach((p, k) => (state.units.byId.get(k + 1)!.speed = p.moving ? 1 : 0));
   if (memory) {
     const factionId = placements[0]!.factionId;
     const { heights, explored } = state.factions[factionId]!.terrainMemory;
@@ -83,13 +86,27 @@ function query(scene: Scene, state: SimState) {
   const unit = state.units.byId.get(1)!;
   const view = buildFactionView(eyes, state, unit.factionId);
   const target = cell(scene.target.i, scene.target.j);
-  return { view, unit, target, route: findRoute(view, { unit, intent: { target, style: scene.style }, dangerRadius: scene.dangerRadius }) };
+  const intent = { target, style: scene.style };
+  return { view, unit, target, route: findRoute(view, { unit, intent, dangerRadius: scene.dangerRadius, stuck: scene.stuck }) };
 }
 
 /** [34] taken literally: whether Cell (i, j) is known Blocking to `view` (off-map included). */
 function knownBlocking(view: FactionView, i: number, j: number): boolean {
   const { width, depth } = view.bounds;
   return i < 0 || i >= width || j < 0 || j >= depth || (view.memory.explored[i * depth + j] === 1 && view.memory.heights[i * depth + j]! >= 1);
+}
+
+/** Whether Cell (i, j) blocks a query. */
+type Blocked = (i: number, j: number) => boolean;
+
+/**
+ * [34] taken literally: whether Cell (i, j) blocks `self`'s query, which starts at `start`: known Blocking, or, in a
+ * stuck query, holding the centre of a stationary unit of the view other than `self`, unless it is `start`.
+ */
+function blockedFor(view: FactionView, self: number, stuck: boolean, start: Cell): Blocked {
+  const held = (i: number, j: number) =>
+    [...view.ownUnits, ...view.visibleOthers].some((u) => u.id !== self && u.speed === 0 && cellOf(u.position).i === i && cellOf(u.position).j === j);
+  return (i, j) => knownBlocking(view, i, j) || (stuck && !(i === start.i && j === start.j) && held(i, j));
 }
 
 /** [34]'s cost of a step of length `b` into Cell (i, j), counting danger and crowd from the view's units by brute force. */
@@ -102,19 +119,19 @@ function stepCost(view: FactionView, self: number, style: PathStyle, R: number, 
   return Math.floor((b * m) / 1000) + style.dangerCost * danger + style.crowdCost * crowd;
 }
 
-/** The cost of a legal step from `a` to the adjacent `b` (8-connected, no corner cutting), or null if it isn't one. */
-function step(view: FactionView, self: number, style: PathStyle, R: number, a: Cell, b: Cell): number | null {
+/** The cost of a legal step from `a` to the adjacent `b` (8-connected, no corner cutting, avoiding `blocked`), or null if it isn't one. */
+function step(view: FactionView, self: number, style: PathStyle, R: number, a: Cell, b: Cell, blocked: Blocked): number | null {
   const [di, dj] = [b.i - a.i, b.j - a.j];
-  if (Math.max(Math.abs(di), Math.abs(dj)) !== 1 || knownBlocking(view, b.i, b.j)) return null;
+  if (Math.max(Math.abs(di), Math.abs(dj)) !== 1 || blocked(b.i, b.j)) return null;
   const diagonal = di !== 0 && dj !== 0;
-  if (diagonal && (knownBlocking(view, a.i + di, a.j) || knownBlocking(view, a.i, a.j + dj))) return null;
+  if (diagonal && (blocked(a.i + di, a.j) || blocked(a.i, a.j + dj))) return null;
   return stepCost(view, self, style, R, b.i, b.j, diagonal ? 1414 : 1000);
 }
 
 /** The oracle: a brute-force Dijkstra (linear scan for the next cell) from `from` to `target`; Infinity if unreachable. */
-function dijkstra(view: FactionView, self: number, style: PathStyle, R: number, from: Cell, target: Cell): number {
+function dijkstra(view: FactionView, self: number, style: PathStyle, R: number, from: Cell, target: Cell, blocked: Blocked): number {
   const { width, depth } = view.bounds;
-  if (knownBlocking(view, target.i, target.j)) return Infinity;
+  if (blocked(target.i, target.j)) return Infinity;
   const dist = new Array<number>(width * depth).fill(Infinity);
   const done = new Array<boolean>(width * depth).fill(false);
   dist[from.i * depth + from.j] = 0;
@@ -127,7 +144,7 @@ function dijkstra(view: FactionView, self: number, style: PathStyle, R: number, 
     if (a.i === target.i && a.j === target.j) return dist[k]!;
     for (let di = -1; di <= 1; di++) {
       for (let dj = -1; dj <= 1; dj++) {
-        const cost = step(view, self, style, R, a, cell(a.i + di, a.j + dj));
+        const cost = step(view, self, style, R, a, cell(a.i + di, a.j + dj), blocked);
         if (cost !== null) dist[(a.i + di) * depth + a.j + dj] = Math.min(dist[(a.i + di) * depth + a.j + dj]!, dist[k]! + cost);
       }
     }
@@ -189,7 +206,8 @@ function oracleSweepClear(view: FactionView, a: Position, b: Position, r: number
 describe('pathfinder properties', () => {
   test.prop([scenes])('T34.18 on random memories, PathStyles and unit placements, the route cost equals a brute-force Dijkstra’s', (scene) => {
     const { view, unit, target, route } = query(scene, load(scene, true));
-    const best = dijkstra(view, unit.id, scene.style, scene.dangerRadius, cellOf(unit.position), target);
+    const blocked = blockedFor(view, unit.id, scene.stuck, cellOf(unit.position));
+    const best = dijkstra(view, unit.id, scene.style, scene.dangerRadius, cellOf(unit.position), target, blocked);
     if (route.cells === null) {
       expect(best).toBe(Infinity);
       return;
@@ -198,7 +216,7 @@ describe('pathfinder properties', () => {
     expect(route.cells.at(-1)).toEqual(target);
     let cost = 0;
     for (let k = 1; k < route.cells.length; k++) {
-      const s = step(view, unit.id, scene.style, scene.dangerRadius, route.cells[k - 1]!, route.cells[k]!);
+      const s = step(view, unit.id, scene.style, scene.dangerRadius, route.cells[k - 1]!, route.cells[k]!, blocked);
       expect(s, `step ${k}`).not.toBeNull();
       cost += s!;
     }

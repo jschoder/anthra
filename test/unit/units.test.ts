@@ -17,6 +17,7 @@ const unit = (id: UnitId): Unit => ({
   speed: 0,
   blockedTicks: 0,
   path: [],
+  repathPending: false,
 });
 
 describe('unit container', () => {

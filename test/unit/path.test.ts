@@ -136,6 +136,24 @@ describe('corner cutting ([34])', () => {
   });
 });
 
+describe('stuck query ([34])', () => {
+  /** Unit 1's stuck route in `state` to `target`. */
+  const stuckRoute = (state: SimState, target: Cell) => {
+    const unit = state.units.byId.get(1)!;
+    return findRoute(buildFactionView(eyes, state, unit.factionId), { unit, intent: { target, style: plain }, dangerRadius: 0, stuck: true });
+  };
+
+  // Only reachable with a target in the unit's own Cell: the property's units hold distinct cells, and at the Match seam a
+  // unit in its target cell arrives unless its fitRadius fails.
+  test('the unit’s own Cell is exempt, as its target too', () => {
+    const units = [
+      { typeId: 'Eye1', factionId: 1, position: { x: 250, z: 250 } },
+      { typeId: 'Eye0', factionId: 1, position: { x: 750, z: 750 } },
+    ];
+    expect(stuckRoute(world(eyes, open(2), 1, units), cell(0, 0))).toEqual({ cells: [cell(0, 0)], cost: 0, expanded: 1 });
+  });
+});
+
 describe('sweep ([34])', () => {
   /** Faction 1's view of a grid with an Eye of range `r` at Cell (i, j). */
   const known = (rows: string[], r: number, i: number, j: number) => buildFactionView(eyes, world(eyes, rows, 1, [eye(r, 1, i, j)]), 1);

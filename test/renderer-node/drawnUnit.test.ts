@@ -28,6 +28,7 @@ const viewUnit = (fields: Partial<ViewUnit> = {}): ViewUnit => ({
   speed: 0,
   blockedTicks: 0,
   path: [],
+  repathPending: false,
   ...fields,
 });
 

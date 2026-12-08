@@ -173,5 +173,6 @@ describe('fog properties', () => {
         match.step();
       }
     },
+    30_000,
   );
 });

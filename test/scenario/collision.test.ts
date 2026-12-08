@@ -4,8 +4,11 @@ import { hitsBlocking, unitsOverlap } from '../../src/sim/collision';
 import { type Cell, cell, cellOf, centerOf, position } from '../../src/sim/coords';
 import { type Match, createMatch } from '../../src/sim/match';
 import { MAX_STEP, accel, turnRate } from '../../src/sim/movement';
+import { BLOCKED_REPATH_TICKS } from '../../src/sim/path';
+import { MoveOutcome } from '../../src/sim/unit';
+import { MAX_RADIUS } from '../../src/sim/unitType';
 import type { ViewUnit } from '../../src/sim/view';
-import { SMALLEST_RADIUS, firstUnit, lightestWeight } from '../fixtures/movement';
+import { SMALLEST_RADIUS, arrivalBudget, firstUnit, lightestWeight, ticksToOutcome } from '../fixtures/movement';
 import { FixtureUnitTypeId, fixtureRegistry, fixtureType, mover } from '../fixtures/registry';
 import { human, level } from '../fixtures/world';
 
@@ -198,6 +201,49 @@ describe('unit vs Blocking cell', () => {
   });
 });
 
+describe('fitRadius', () => {
+  /** A unit of radius 100 and `weight` in Cell (1, 1) at (x, z) facing `heading`, wanting its own Cell with `fitRadius`. */
+  const fitting = (rows: string[], x: number, z: number, fitRadius: number | undefined, weight = 20, heading = 0) => {
+    const intent = { target: cell(1, 1), style: { fogCost: 1, dangerCost: 0, crowdCost: 0 }, fitRadius };
+    const type = fixtureType('Fitter', {
+      collisionRadius: 100,
+      weight,
+      behavior: { update: (u) => (u.moveIntent === null && u.moveOutcome === null ? { moveIntent: intent } : {}) },
+    });
+    return createMatch({ Fitter: type }, level(rows, 1, [{ typeId: 'Fitter', factionId: 1, position: { x, z }, heading }]), human(1), 0);
+  };
+
+  test('T21.7 with fitRadius set, Arrived is withheld until the fit holds', () => {
+    // A wall on the -X side of Cell (1, 1): a circle of 400 fits only from x = 1400 on. Facing away from the centre,
+    // the unit must turn in place before it moves, so without fitRadius it arrives where it stands.
+    const rows = ['###', '...', '...'];
+    const control = fitting(rows, 1200, 1500, undefined, 20, HALF_TURN);
+    control.step();
+    expect(firstUnit(control)).toMatchObject({ moveOutcome: MoveOutcome.Arrived, position: { x: 1200, z: 1500 } });
+    const match = fitting(rows, 1200, 1500, 400, 20, HALF_TURN);
+    for (let t = 0; t < 100 && firstUnit(match).moveOutcome === null; t++) {
+      match.step();
+      const { position, moveOutcome } = firstUnit(match);
+      expect(moveOutcome === MoveOutcome.Arrived, `Tick ${t + 1} at ${position.x}`).toBe(position.x >= 1400 && firstUnit(match).speed === 0);
+    }
+    expect(firstUnit(match).moveOutcome).toBe(MoveOutcome.Arrived);
+  });
+
+  test('T21.8 a unit in a cell whose 8 neighbours all block, with fitRadius = MAX_RADIUS, converges to the cell centre and arrives within a bounded tick count', () => {
+    // Only within 500 − MAX_RADIUS of the centre on each axis does a MAX_RADIUS circle fit; the unit steers to the centre itself.
+    for (const weight of [lightestWeight(100), 20, 200]) {
+      for (const [x, z] of [[1100, 1100], [1900, 1100], [1100, 1900], [1900, 1900], [1500, 1100]]) {
+        const match = fitting(['###', '#.#', '###'], x!, z!, MAX_RADIUS, weight);
+        const limit = arrivalBudget(weight, MAX_STEP, 600);
+        expect(ticksToOutcome(match, limit), `weight ${weight} from (${x}, ${z}): no outcome within ${limit} Ticks`).not.toBeNull();
+        const { position, moveOutcome } = firstUnit(match);
+        expect(moveOutcome).toBe(MoveOutcome.Arrived);
+        expect(position, `weight ${weight} from (${x}, ${z})`).toEqual(centerOf(cell(1, 1)));
+      }
+    }
+  });
+});
+
 describe('anticipation', () => {
   test('probes along Heading slow a unit before contact, then it creeps up to the obstacle', () => {
     const type = fixtureType('Mover', { weight: 20, behavior: mover(cell(7, 0)) });
@@ -223,8 +269,10 @@ describe('anticipation', () => {
       expect(open[k]!.speed, name).toBe(MAX_STEP);
       expect(ticks[k]!.speed, name).toBeLessThan(MAX_STEP);
       expect(ticks.slice(0, k + 1).every((u) => u.blockedTicks === 0), name).toBe(true);
-      // At rest, it is less than one accel step short of the obstacle, and every step is rejected.
-      const last = ticks.slice(-10);
+      // At rest, it is less than one accel step short of the obstacle, and every step is rejected until it is stuck.
+      const stuck = ticks.findIndex((u) => u.blockedTicks === BLOCKED_REPATH_TICKS);
+      expect(stuck, name).toBeGreaterThan(k);
+      const last = ticks.slice(stuck - BLOCKED_REPATH_TICKS + 1, stuck + 1);
       for (const [t, u] of last.entries()) {
         expect(u.position, name).toEqual(last[0]!.position);
         expect(u.blockedTicks, name).toBe(last[0]!.blockedTicks + t);

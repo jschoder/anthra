@@ -4,6 +4,7 @@ import { type Position, cellOf, centerOf, position } from './coords';
 import type { Faction } from './faction';
 import type { Grid } from './grid';
 import type { SimState } from './match';
+import { BLOCKED_REPATH_TICKS, sweepClear } from './path';
 import { HEADING_STEPS, MoveOutcome, type Unit } from './unit';
 import type { UnitType, UnitTypeRegistry } from './unitType';
 
@@ -70,9 +71,10 @@ export function checkStepBounds(maxStep: number, probeStep: number, minRadius: n
 
 /**
  * The Movement phase ([19], ADR 0007): each unit, in ascending UnitId, steers toward the centre of its Path's next
- * Cell, moving along its Heading while it turns, and slowing for what its probes find ahead. Without an intent it
- * coasts to a stop. A step whose end point collides is rejected; each committed step counts for the units after it
- * ([20], [21], ADR 0008). It stops `Arrived` at speed 0 inside its target cell.
+ * waypoint, braking for it, moving along its Heading while it turns, and slowing for what its probes find ahead.
+ * Without an intent it coasts to a stop. A step whose end point collides is rejected; each committed step counts for
+ * the units after it ([20], [21], ADR 0008). It stops `Arrived` at speed 0 inside its target cell, where its
+ * `fitRadius`, if any, fits. Rejected steps up to `BLOCKED_REPATH_TICKS` make it stuck.
  */
 export function moveUnits(registry: UnitTypeRegistry, state: SimState): void {
   const index = createUnitIndex(state.units.byId.values(), (unit) => registry[unit.typeId]!.collisionRadius);
@@ -83,6 +85,9 @@ function moveUnit(type: UnitType, unit: Unit, faction: Faction, grid: Grid, inde
   const { weight, collisionRadius: r } = type;
   // The one collision check, for steps and probes alike ([20], [21]).
   const blocked = (p: Position) => hitsBlocking(grid, p, r) || index.overlapsUnit(p, r, unit.id);
+  // Waypoint advance ([34]): a waypoint is passed once the sweep from here to the next one clears, on Terrain memory.
+  const known = { bounds: grid, memory: faction.terrainMemory };
+  while (unit.path.length > 1 && sweepClear(known, unit.position, centerOf(unit.path[1]!), r)) unit.path.shift();
   let desired = 0;
   if (unit.moveIntent) {
     const goal = centerOf(unit.path[0]!);
@@ -102,14 +107,17 @@ function moveUnit(type: UnitType, unit: Unit, faction: Faction, grid: Grid, inde
   // Rejected: Position kept, speed 0; the turn stands. A speed-0 step ends where the unit stands, so it commits.
   if (blocked(end)) {
     unit.speed = 0;
-    unit.blockedTicks++;
+    // Stuck ([19], [34]): the Pathing phase re-paths it next Tick.
+    if (++unit.blockedTicks === BLOCKED_REPATH_TICKS) unit.repathPending = true;
   } else {
     index.move(unit, end);
     unit.blockedTicks = 0;
   }
-  const target = unit.moveIntent?.target;
+  const intent = unit.moveIntent;
   const here = cellOf(unit.position);
-  if (target && unit.speed === 0 && here.i === target.i && here.j === target.j) {
+  // With fitRadius, arriving also needs that circle clear of Blocking cells ([21]): walls only, on the live Grid.
+  const fits = intent?.fitRadius === undefined || !hitsBlocking(grid, unit.position, intent.fitRadius);
+  if (intent && unit.speed === 0 && here.i === intent.target.i && here.j === intent.target.j && fits) {
     unit.moveIntent = null;
     unit.path = [];
     unit.moveOutcome = MoveOutcome.Arrived;

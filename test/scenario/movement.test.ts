@@ -4,6 +4,7 @@ import type { BehaviourResult, MoveIntent } from '../../src/sim/behaviour';
 import { cell, cellOf } from '../../src/sim/coords';
 import { createMatch } from '../../src/sim/match';
 import { MAX_STEP, decel, turnRate } from '../../src/sim/movement';
+import { BLOCKED_REPATH_TICKS } from '../../src/sim/path';
 import { MoveOutcome } from '../../src/sim/unit';
 import type { UnitType } from '../../src/sim/unitType';
 import { arrivalBudget, firstUnit, lightestWeight, ticksToOutcome } from '../fixtures/movement';
@@ -86,7 +87,7 @@ describe('steering', () => {
     expect(Math.abs(turnDelta(before.heading, QUARTER_TURN))).toBeLessThan(turnRate(20));
   });
 
-  test('a cancelled unit coasts to a stop along its Heading, losing decel each Tick, with no outcome', () => {
+  test('T19.6 a cancelled unit coasts to a stop along its Heading, losing decel each Tick, with no outcome', () => {
     const type = scripted({ 1: { moveIntent: intentTo(11, 0) }, 12: { moveIntent: null } }, { weight: 20 });
     const match = alone(type, 500, 500, 0);
     for (let t = 0; t < 12; t++) match.step();
@@ -103,7 +104,7 @@ describe('steering', () => {
     }
   });
 
-  test('a new intent after Arrived resets moveOutcome and sets off again', () => {
+  test('T19.6 a new intent after Arrived resets moveOutcome and sets off again', () => {
     const type = scripted({ 1: { moveIntent: intentTo(0, 0) }, 3: { moveIntent: intentTo(0, 4) } });
     const match = alone(type, 500, 500, QUARTER_TURN);
     match.step();
@@ -112,6 +113,37 @@ describe('steering', () => {
     match.step();
     expect(firstUnit(match)).toMatchObject({ moveOutcome: null, moveIntent: intentTo(0, 4), path: [{ i: 0, j: 4 }] });
     expect(firstUnit(match).speed).toBeGreaterThan(0);
+  });
+});
+
+describe('T19.6 lifecycle', () => {
+  test('T19.6 a unit with a reachable target ends Arrived; one with a known-Blocking target ends Unreachable at once, and a new intent resets it', () => {
+    const type = scripted({ 1: { moveIntent: intentTo(-1, 0) }, 2: { moveIntent: intentTo(0, 1) } });
+    const match = alone(type, 500, 500, QUARTER_TURN);
+    match.step();
+    expect(firstUnit(match)).toMatchObject({ moveOutcome: MoveOutcome.Unreachable, moveIntent: null, path: [] });
+    match.step();
+    expect(firstUnit(match)).toMatchObject({ moveOutcome: null, moveIntent: intentTo(0, 1) });
+    expect(ticksToOutcome(match, 100)).not.toBeNull();
+    expect(firstUnit(match)).toMatchObject({ moveOutcome: MoveOutcome.Arrived, moveIntent: null, path: [] });
+  });
+
+  test('T19.6 a stuck unit re-paths after BLOCKED_REPATH_TICKS rejected steps, and ends Unreachable when no way is left', () => {
+    // A 1-wide corridor along X with a Blocker standing in it.
+    const units = [
+      { typeId: 'Mover', factionId: 1, position: { x: 500, z: 500 } },
+      { typeId: 'Blocker', factionId: 1, position: { x: 3500, z: 500 } },
+    ];
+    const registry = { Mover: fixtureType('Mover', { behavior: mover(cell(5, 0)) }), Blocker: fixtureType('Blocker') };
+    const match = createMatch(registry, level(['.', '.', '.', '.', '.', '.'], 1, units), human(1), 0);
+    const blocked: number[] = [];
+    while (firstUnit(match).moveOutcome === null && blocked.length < 200) {
+      match.step();
+      blocked.push(firstUnit(match).blockedTicks);
+    }
+    // Rejected steps count up to the threshold, which flags the re-path; that Pathing phase finds no way.
+    expect(blocked.slice(-BLOCKED_REPATH_TICKS - 1)).toEqual([...Array.from({ length: BLOCKED_REPATH_TICKS }, (_, k) => k + 1), 0]);
+    expect(firstUnit(match)).toMatchObject({ moveOutcome: MoveOutcome.Unreachable, moveIntent: null, path: [], repathPending: false });
   });
 });
 

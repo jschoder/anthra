@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import type { BehaviourResult } from '../../src/sim/behaviour';
 import { createMatch } from '../../src/sim/match';
 import { TRAIT_MAX } from '../../src/sim/traits';
-import { HEADING_STEPS } from '../../src/sim/unit';
+import { HEADING_STEPS, MoveOutcome } from '../../src/sim/unit';
 import { MAX_RADIUS } from '../../src/sim/unitType';
 import { FixtureUnitTypeId, fixtureRegistry, fixtureType } from '../fixtures/registry';
 import { level } from '../fixtures/world';
@@ -48,7 +48,8 @@ describe('BehaviourResult validation', () => {
     const after = match.observerView().units;
     // Heading, Position and speed are the Movement phase's to change.
     const { heading, position, speed } = after[0]!;
-    const committed = { state: { count: 4, tag: 'b' }, moveIntent, path: [moveIntent.target] };
+    // The off-map target is committed, then found Unreachable in the Pathing phase ([34]).
+    const committed = { state: { count: 4, tag: 'b' }, moveIntent: null, moveOutcome: MoveOutcome.Unreachable };
     expect(after).toEqual([{ ...before[0], heading, position, speed, ...committed }, before[1]]);
   });
 

@@ -24,7 +24,7 @@ export enum MoveOutcome {
   Unreachable = 'Unreachable',
 }
 
-/** A unit: plain serialisable data ([18]). `repathPending` arrives with ticket 14. */
+/** A unit: plain serialisable data ([18]). */
 export interface Unit {
   readonly id: UnitId;
   /** Changes only by Morph. */
@@ -44,8 +44,10 @@ export interface Unit {
   speed: number;
   /** Consecutive rejected steps ([19]). */
   blockedTicks: number;
-  /** Waypoint Cells, the last one the target; empty without an intent. Until Pathing (ticket 14), the target alone. */
+  /** Waypoint Cells ([34]): the route's turning points, the last one the target; empty without an intent. */
   path: Cell[];
+  /** The Pathing phase re-plans `path` this Tick ([34]): set by a changed intent and by being stuck. */
+  repathPending: boolean;
 }
 
 /** SimCore's unit container: one Map, so insertion order is ascending UnitId, which is processing order ([30]). */

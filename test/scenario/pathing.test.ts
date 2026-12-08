@@ -1,0 +1,248 @@
+import { describe, expect, test } from 'vitest';
+import type { MoveIntent, PathStyle } from '../../src/sim/behaviour';
+import { type Cell, cell, cellOf, centerOf } from '../../src/sim/coords';
+import { height } from '../../src/sim/grid';
+import { type Match, createMatch } from '../../src/sim/match';
+import { MAX_STEP } from '../../src/sim/movement';
+import { BLOCKED_REPATH_TICKS, pathUnits } from '../../src/sim/path';
+import { MoveOutcome } from '../../src/sim/unit';
+import { MAX_RADIUS, type UnitType } from '../../src/sim/unitType';
+import { type ViewUnit, cellAt } from '../../src/sim/view';
+import { arrivalBudget, firstUnit, lightestWeight, ticksToOutcome } from '../fixtures/movement';
+import { eyeRegistry, fixtureType, mover } from '../fixtures/registry';
+import { human, level, world } from '../fixtures/world';
+
+const plain: PathStyle = { fogCost: 1000, dangerCost: 0, crowdCost: 0 };
+const intentTo = (i: number, j: number, style = plain): MoveIntent => ({ target: cell(i, j), style });
+
+/** A Match of faction-1 units, the first of `type`, on `rows` (see `level`). */
+const matchOf = (types: UnitType[], rows: string[], units: { typeId: string; x: number; z: number; factionId?: number }[], factions = 1) =>
+  createMatch(
+    Object.fromEntries(types.map((t) => [t.id, t])),
+    level(rows, factions, units.map(({ typeId, x, z, factionId = 1 }) => ({ typeId, factionId, position: { x, z } }))),
+    human(...Array.from({ length: factions }, (_, k) => k + 1)),
+    0,
+  );
+
+/** A type whose Behaviour returns `script[tick]` on that Tick, and nothing otherwise. */
+const scripted = (script: Record<number, object>, fields: Partial<UnitType> = {}) =>
+  fixtureType('Scripted', { behavior: { update: (_, view) => script[view.tick] ?? {} }, ...fields });
+
+describe('re-path triggers', () => {
+  // A 1-wide corridor along X with a Blocker in it: the unit pushes against it, so its blockedTicks count up until a
+  // re-path resets them.
+  const corridor = ['.', '.', '.', '.', '.', '.', '.', '.'];
+  const base = intentTo(6, 0);
+  /** Steps a unit that wants `base` until its blockedTicks reach 2, then wants `variant`: its blockedTicks before and after. */
+  const pushAgainstBlocker = (variant: MoveIntent) => {
+    const type = fixtureType('Pusher', { behavior: { update: (unit) => ({ moveIntent: unit.blockedTicks >= 2 ? variant : base }) } });
+    const match = matchOf([type, fixtureType('Blocker')], corridor, [
+      { typeId: 'Pusher', x: 500, z: 500 },
+      { typeId: 'Blocker', x: 3500, z: 500 },
+    ]);
+    for (let t = 0; t < 100 && firstUnit(match).blockedTicks < 2; t++) match.step();
+    const before = firstUnit(match).blockedTicks;
+    match.step();
+    return [before, firstUnit(match).blockedTicks];
+  };
+
+  test('T34.13 re-issuing an identical intent doesn’t re-path', () => {
+    // A re-path would reset blockedTicks: at 2 they must not be due for a stuck re-path yet.
+    expect(BLOCKED_REPATH_TICKS).toBeGreaterThan(2);
+    expect(pushAgainstBlocker(base)).toEqual([2, 3]);
+    // fitRadius changes arrival only, not the route.
+    expect(pushAgainstBlocker({ ...base, fitRadius: 100 })).toEqual([2, 3]);
+  });
+
+  test.each([
+    ['the target', intentTo(7, 0)],
+    ['fogCost', intentTo(6, 0, { ...plain, fogCost: 999 })],
+    ['dangerCost', intentTo(6, 0, { ...plain, dangerCost: 1 })],
+    ['crowdCost', intentTo(6, 0, { ...plain, crowdCost: 1 })],
+  ])('T34.13 changing %s re-paths', (_, variant) => {
+    // Pathing resets blockedTicks, then the step is rejected again.
+    expect(pushAgainstBlocker(variant)).toEqual([2, 1]);
+  });
+});
+
+describe('following a Path', () => {
+  test('T34.16 a MAX_RADIUS type at the alignment bound traverses a 1-wide L-corridor and reaches Arrived within a bounded tick count', () => {
+    // Along X from Cell (0, 0) to (4, 0), then along Z to (4, 4).
+    const rows = ['.####', '.####', '.####', '.####', '.....'];
+    const weight = lightestWeight(MAX_RADIUS);
+    const type = fixtureType('Giant', { collisionRadius: MAX_RADIUS, weight, behavior: mover(cell(4, 4)) });
+    // Neutral, whose Terrain memory starts as the full Grid.
+    const match = matchOf([type], rows, [{ typeId: 'Giant', x: 500, z: 500, factionId: 0 }], 0);
+    // Each leg: a turn, speeding up, braking, and 4 cells at MAX_STEP.
+    const limit = 2 * arrivalBudget(weight, MAX_STEP, 4000);
+    expect(ticksToOutcome(match, limit), `no outcome within ${limit} Ticks`).not.toBeNull();
+    expect(firstUnit(match)).toMatchObject({ moveOutcome: MoveOutcome.Arrived, path: [] });
+    expect(cellOf(firstUnit(match).position)).toEqual(cell(4, 4));
+  });
+});
+
+describe('route choice', () => {
+  /**
+   * The Path after Tick 1 of a unit of `factionId` and `sight` at the centre of `start` that wants `target` with
+   * `style`, among `others` (Level unit entries) on a two-player Level.
+   */
+  const firstPath = (rows: string[], start: Cell, target: Cell, style: PathStyle, others: object[], factionId = 1, sight = 0) => {
+    const type = scripted({ 1: { moveIntent: { target, style } } }, { sightRange: () => sight });
+    const self = { typeId: 'Scripted', factionId, position: centerOf(start) };
+    const match = createMatch({ ...eyeRegistry, Scripted: type }, level(rows, 2, [self, ...others]), human(1, 2), 0);
+    match.step();
+    return firstUnit(match).path;
+  };
+  const eyeAt = (r: number, factionId: number, c: Cell) => ({ typeId: `Eye${r}`, factionId, position: centerOf(c) });
+  /** Which side of a wall at Z = 1 the Path goes round: the Z of its first waypoint. */
+  const side = (path: Cell[]) => path[0]!.j;
+
+  test('T34.10 with a fog shortcut and a longer known route, a high fogCost takes the known route and fogCost = 1000 takes the shortcut', () => {
+    // From (0, 1) to (4, 1) round a wall at Z = 1 (string-pulling keeps a route's side only past a known wall):
+    // along Z = 0 through fog in 6 steps, or along Z = 2..3 round a bump at (2, 2), explored by Eyes (6828).
+    const rows = ['....', '.#..', '.##.', '.#..', '....'];
+    const eyes = [cell(0, 2), cell(1, 2), cell(3, 2), cell(4, 2), cell(2, 3)].map((c) => eyeAt(1, 1, c));
+    expect(side(firstPath(rows, cell(0, 1), cell(4, 1), plain, eyes))).toBe(0);
+    expect(side(firstPath(rows, cell(0, 1), cell(4, 1), { ...plain, fogCost: 2000 }, eyes))).toBeGreaterThanOrEqual(2);
+  });
+
+  describe('T34.11 of two equally long routes', () => {
+    // From (0, 1) to (4, 1) round a wall at Z = 1: along Z = 0 or along Z = 2, 6 steps either way. A Neutral pathing
+    // unit knows the whole map.
+    const rows = ['...', '.#.', '.#.', '.#.', '...'];
+
+    test('T34.11 crowdCost > 0 picks the one that brushes fewer units', () => {
+      const crowded = { ...plain, crowdCost: 1 };
+      expect(side(firstPath(rows, cell(0, 1), cell(4, 1), crowded, [eyeAt(0, 0, cell(2, 0))], 0))).toBe(2);
+      expect(side(firstPath(rows, cell(0, 1), cell(4, 1), crowded, [eyeAt(0, 0, cell(2, 2))], 0))).toBe(0);
+    });
+
+    test('T34.11 dangerCost > 0 picks the one farther from visible hostiles', () => {
+      // From (0, 2) to (4, 2) round a wall at Z = 2, along Z = 1 or Z = 3, each with an alcove off the route at
+      // (2, 0) or (2, 4). A hostile in one alcove is seen by the Eye beside it, and is within the unit's
+      // dangerRadius (its sight, 2) of only the near route.
+      const alcoves = ['#...#', '#.#.#', '..#..', '#.#.#', '#...#'];
+      const dangerous = { ...plain, dangerCost: 1 };
+      const eyes = [eyeAt(1, 0, cell(2, 1)), eyeAt(1, 0, cell(2, 3))];
+      expect(side(firstPath(alcoves, cell(0, 2), cell(4, 2), dangerous, [...eyes, eyeAt(0, 1, cell(2, 0))], 0, 2))).toBe(3);
+      expect(side(firstPath(alcoves, cell(0, 2), cell(4, 2), dangerous, [...eyes, eyeAt(0, 1, cell(2, 4))], 0, 2))).toBe(1);
+    });
+  });
+});
+
+describe('T34.8 routing uses Terrain memory', () => {
+  test('T34.8 a corridor that is open live but remembered as Blocking is not used', () => {
+    // From (0, 1) to (4, 1) round a wall at Z = 1, which Neutral remembers. Opened live behind its back, before any
+    // refresh, the straight way is open but stays unused.
+    const type = fixtureType('Walker', { behavior: mover(cell(4, 1)) });
+    const state = world({ Walker: type }, ['...', '.#.', '.#.', '.#.', '...'], 0, [{ typeId: 'Walker', factionId: 0, position: centerOf(cell(0, 1)) }]);
+    for (const i of [1, 2, 3]) state.grid.cells[i]![1] = { height: height(0) };
+    const unit = state.units.byId.get(1)!;
+    unit.moveIntent = intentTo(4, 1);
+    unit.repathPending = true;
+    pathUnits({ Walker: type }, state);
+    expect(unit.path.length).toBeGreaterThan(1);
+    expect(unit.path[0]!.j).not.toBe(1);
+  });
+
+  test('T34.8 an unexplored live wall is routed through, then re-pathed once seen', () => {
+    // From (0, 1) to (4, 1) on open ground but for a wall at (2, 1) that the unit, seeing 1 cell, hasn't seen yet.
+    const type = fixtureType('Walker', { sightRange: () => 1, behavior: mover(cell(4, 1)) });
+    const match = matchOf([type], ['...', '...', '.#.', '...', '...'], [{ typeId: 'Walker', x: 500, z: 1500 }]);
+    const wallKnown = () => cellAt(match.factionView(1), cell(2, 1)) !== null;
+    expect(wallKnown()).toBe(false);
+    match.step();
+    expect(firstUnit(match).path).toEqual([cell(4, 1)]);
+    let rerouted = false;
+    for (let t = 0; t < 200 && firstUnit(match).moveOutcome === null; t++) {
+      const seen = wallKnown();
+      match.step();
+      const { path } = firstUnit(match);
+      if (path.length > 1 && !rerouted) {
+        rerouted = true;
+        expect(seen, 'the wall was seen before the re-path').toBe(true);
+        // Round the wall: the first turning point is beside it.
+        expect([0, 2]).toContain(path[0]!.j);
+      }
+    }
+    expect(rerouted).toBe(true);
+    expect(firstUnit(match).moveOutcome).toBe(MoveOutcome.Arrived);
+    expect(cellOf(firstUnit(match).position)).toEqual(cell(4, 1));
+  });
+});
+
+describe('stuck re-path', () => {
+  /** Steps `match` until its first unit has an outcome: the Observer views of every Tick, the first one at Tick 0. */
+  const history = (match: Match, limit: number) => {
+    const views = [match.observerView()];
+    while (views.at(-1)!.units[0]!.moveOutcome === null && views.length <= limit) {
+      match.step();
+      views.push(match.observerView());
+    }
+    return views.map((v) => v.units);
+  };
+
+  test('T34.14 a stationary unit in the only 1-wide corridor makes a stuck unit behind it Unreachable', () => {
+    const type = fixtureType('Follower', { behavior: mover(cell(7, 0)) });
+    const match = matchOf([type, fixtureType('Blocker')], ['.', '.', '.', '.', '.', '.', '.', '.'], [
+      { typeId: 'Follower', x: 500, z: 500 },
+      { typeId: 'Blocker', x: 4500, z: 500 },
+    ]);
+    const ticks = history(match, 200);
+    const [before, after] = ticks.slice(-2).map((units) => units[0]!);
+    expect(after).toMatchObject({ moveOutcome: MoveOutcome.Unreachable, moveIntent: null, path: [], repathPending: false, blockedTicks: 0 });
+    // It was the stuck re-path: the Tick before, the unit had just reached the threshold, against the Blocker.
+    expect(before).toMatchObject({ blockedTicks: BLOCKED_REPATH_TICKS, repathPending: true, speed: 0 });
+    expect(after!.position).toEqual(before!.position);
+    expect(cellOf(after!.position).i).toBeLessThan(4);
+  });
+
+  test('T34.14 a moving unit in the only 1-wide corridor is no obstacle', () => {
+    // A light follower catches up with a slow lead heading past its target, and keeps getting stuck behind it.
+    const follower = fixtureType('Follower', { weight: lightestWeight(250), behavior: mover(cell(9, 0)) });
+    const lead = fixtureType('Lead', { maxSpeed: () => 10, behavior: mover(cell(11, 0)) });
+    const match = matchOf([follower, lead], Array<string>(12).fill('.'), [
+      { typeId: 'Follower', x: 500, z: 500 },
+      { typeId: 'Lead', x: 2500, z: 500 },
+    ]);
+    const ticks = history(match, 2000);
+    expect(ticks.at(-1)![0]).toMatchObject({ moveOutcome: MoveOutcome.Arrived });
+    // The follower was stuck behind the lead while it moved: those re-paths found the corridor open.
+    const stuckBehindMover = ticks.filter(([f, l]) => f!.repathPending && f!.blockedTicks === BLOCKED_REPATH_TICKS && l!.speed > 0);
+    expect(stuckBehindMover.length).toBeGreaterThan(0);
+  });
+
+  test('T34.15 overcrowded target: units fill the target cell until one stalls at its edge, and that one ends Unreachable while the rest end Arrived', () => {
+    // Four small units queue along a 1-wide corridor for its last Cell, nearest first.
+    const type = fixtureType('Queuer', { collisionRadius: 100, behavior: mover(cell(9, 0)) });
+    const match = matchOf([type], Array<string>(10).fill('.'), [8500, 7500, 6500, 5500].map((x) => ({ typeId: 'Queuer', x, z: 500 })));
+    const ticks: ViewUnit[][] = [];
+    for (let t = 0; t < 500 && match.observerView().units.some((u) => u.moveOutcome === null); t++) {
+      match.step();
+      ticks.push([...match.observerView().units]);
+    }
+    const last = ticks.at(-1)!;
+    for (const unit of last.slice(0, 3)) {
+      expect(unit.moveOutcome).toBe(MoveOutcome.Arrived);
+      expect(cellOf(unit.position)).toEqual(cell(9, 0));
+    }
+    const staller = last[3]!;
+    expect(staller).toMatchObject({ moveOutcome: MoveOutcome.Unreachable, speed: 0 });
+    expect(cellOf(staller.position)).toEqual(cell(8, 0));
+    // Its last re-path was the stuck one.
+    const end = ticks.findIndex((units) => units[3]!.moveOutcome !== null);
+    expect(ticks[end - 1]![3]).toMatchObject({ repathPending: true, blockedTicks: BLOCKED_REPATH_TICKS });
+  });
+});
+
+describe('Unreachable', () => {
+  test('T34.9 a known-Blocking target gives Unreachable in that Tick’s Pathing phase and clears the intent', () => {
+    // A wall the unit sees, and an off-map cell.
+    for (const target of [cell(2, 0), cell(-1, 0)]) {
+      const type = scripted({ 1: { moveIntent: intentTo(target.i, target.j) } }, { sightRange: () => 3 });
+      const match = matchOf([type], ['...', '...', '#..'], [{ typeId: 'Scripted', x: 500, z: 500 }]);
+      match.step();
+      expect(firstUnit(match)).toMatchObject({ moveIntent: null, moveOutcome: MoveOutcome.Unreachable, path: [], speed: 0, position: { x: 500, z: 500 } });
+    }
+  });
+});
