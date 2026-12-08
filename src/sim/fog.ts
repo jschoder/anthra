@@ -7,7 +7,7 @@ import type { Unit } from './unit';
 import type { UnitType, UnitTypeRegistry } from './unitType';
 
 /** The type's `sightRange` for `unit`, in whole cells; throws unless it is an integer ≥ 0 ([25]). */
-function sightRange(type: UnitType, unit: Unit, faction: Faction): number {
+export function sightRange(type: UnitType, unit: Unit, faction: Faction): number {
   const value = type.sightRange(unit, faction);
   if (!Number.isSafeInteger(value) || value < 0) throw new Error(`unitTypes.${type.id}.sightRange: expected an integer ≥ 0, got ${value}`);
   return value;
