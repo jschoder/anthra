@@ -28,7 +28,7 @@ export interface Grid {
 }
 
 /** The shared off-map cell: beyond the edge is a permanent wall (ADR 0002). */
-const OFF_MAP: CellData = Object.freeze({ height: height(1) });
+export const OFF_MAP: CellData = Object.freeze({ height: height(1) });
 
 /** Whether `c` lies on a map of this size. */
 export function onMap(size: { readonly width: number; readonly depth: number }, c: Cell): boolean {

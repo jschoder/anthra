@@ -12,9 +12,21 @@ export const BASELINE_TECH = Object.freeze({});
  */
 export const DEFAULT_DOCTRINE = Object.freeze({});
 
-/** A Faction's state ([23]). Flags and Terrain memory arrive with tickets 17 and 11. */
+/**
+ * A Faction's Terrain memory ([26]): the last-seen height of each Explored cell, Cell (i, j) at index `i * depth + j`
+ * as in a PackedGrid. A type distinct from Grid, so the live Grid can't stand in for it.
+ */
+export interface TerrainMemory {
+  /** The last-seen height of each Explored cell; 0, and meaningless, elsewhere. */
+  readonly heights: Uint8Array;
+  /** 1 for each Explored cell, else 0. */
+  readonly explored: Uint8Array;
+}
+
+/** A Faction's state ([23]). Flags arrive with ticket 17. */
 export interface Faction {
   readonly id: FactionId;
   tech: unknown;
   doctrine: unknown;
+  readonly terrainMemory: TerrainMemory;
 }

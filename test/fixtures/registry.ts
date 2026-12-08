@@ -81,5 +81,13 @@ export const fixtureRegistry: UnitTypeRegistry = {
   [FixtureUnitTypeId.Mover]: fixtureType(FixtureUnitTypeId.Mover, { behavior: mover(cell(0, 0)) }),
 };
 
+/** The largest sight in `eyeRegistry`. */
+export const MAX_EYE_SIGHT = 6;
+
+/** Fixture types `Eye0`..`Eye<MAX_EYE_SIGHT>`: inert like `Blocker`, each seeing that many cells. */
+export const eyeRegistry: UnitTypeRegistry = Object.fromEntries(
+  Array.from({ length: MAX_EYE_SIGHT + 1 }, (_, r) => [`Eye${r}`, fixtureType(`Eye${r}`, { sightRange: () => r })]),
+);
+
 /** What the test CLI entry passes to `runCli`. */
 export const fixtureRegistries: Registries = { unitTypes: fixtureRegistry, aiPlayers: fixtureAiPlayers };

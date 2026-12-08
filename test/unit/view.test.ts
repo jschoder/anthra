@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'vitest';
 import { cell } from '../../src/sim/coords';
 import { cellAt, packedCellAt } from '../../src/sim/grid';
-import { createMatch } from '../../src/sim/match';
+import { loadLevel } from '../../src/sim/level';
+import { createMatch, loadSimState } from '../../src/sim/match';
+import type { UnitTypeRegistry } from '../../src/sim/unitType';
 import { buildFactionView } from '../../src/sim/view';
-import { FixtureUnitTypeId, fixtureRegistry } from '../fixtures/registry';
-import { level, world } from '../fixtures/world';
+import { FixtureUnitTypeId, fixtureRegistry, fixtureType } from '../fixtures/registry';
+import { level, levelJson, world } from '../fixtures/world';
 
 const twoFactions = () => {
   const factions = [1, 2].map((id) => ({ id, player: { ai: 'Idle' } }));
@@ -50,34 +52,73 @@ describe('views as pure data', () => {
 });
 
 describe('view construction', () => {
+  /** The fixture registry, with Counters that see their neighbouring cells. */
+  const sighted: UnitTypeRegistry = {
+    ...fixtureRegistry,
+    [FixtureUnitTypeId.Counter]: { ...fixtureRegistry[FixtureUnitTypeId.Counter]!, sightRange: () => 1 },
+  };
   const at = (factionId: number, x: number, z: number, heading = 0) => ({ typeId: FixtureUnitTypeId.Counter, factionId, position: { x, z }, heading });
-  const scene = () => world(fixtureRegistry, ['...', '...'], 2, [at(1, 500, 500, 7), at(2, 500, 1500, 9), at(0, 1500, 500), at(1, 1500, 1500)]);
+  const scene = () => world(sighted, ['...', '...'], 2, [at(1, 500, 500, 7), at(2, 500, 1500, 9), at(0, 1500, 500), at(1, 1500, 1500)]);
 
   test("a Faction view holds its own units with every field and their maxHealth, in ascending UnitId", () => {
     const state = scene();
     const unit = (id: number) => state.units.byId.get(id)!;
-    expect(buildFactionView(fixtureRegistry, state, 1).ownUnits).toEqual([
+    expect(buildFactionView(sighted, state, 1).ownUnits).toEqual([
       { ...unit(1), maxHealth: 100 },
       { ...unit(4), maxHealth: 100 },
     ]);
-    expect(buildFactionView(fixtureRegistry, state, 0).ownUnits).toEqual([{ ...unit(3), maxHealth: 100 }]);
+    expect(buildFactionView(sighted, state, 0).ownUnits).toEqual([{ ...unit(3), maxHealth: 100 }]);
   });
 
-  test("a Faction view holds other factions' units with their Observable fields only, in ascending UnitId", () => {
-    const view = buildFactionView(fixtureRegistry, scene(), 1);
+  test("T37.2 a Faction view holds visible other factions' units with their Observable fields only, in ascending UnitId", () => {
+    const view = buildFactionView(sighted, scene(), 1);
     expect(view.visibleOthers).toEqual([
       { id: 2, typeId: 'Counter', factionId: 2, position: { x: 500, z: 1500 }, heading: 9, speed: 0, health: 100, maxHealth: 100 },
       { id: 3, typeId: 'Counter', factionId: 0, position: { x: 1500, z: 500 }, heading: 0, speed: 0, health: 100, maxHealth: 100 },
     ]);
+    const observable = ['factionId', 'heading', 'health', 'id', 'maxHealth', 'position', 'speed', 'typeId'];
+    for (const other of view.visibleOthers) expect(Object.keys(other).sort()).toEqual(observable);
   });
 
   test('a Faction view is a snapshot: changing it leaves the state unchanged', () => {
     const state = scene();
-    const before = structuredClone([...state.units.byId.values()]);
-    const view = buildFactionView(fixtureRegistry, state, 1);
+    const before = structuredClone({ units: [...state.units.byId.values()], factions: state.factions });
+    const view = buildFactionView(sighted, state, 1);
     (view.ownUnits[0]!.state as Record<string, unknown>).count = 5;
     (view.ownUnits[0]!.traits as Record<string, number>).courage = -1;
     (view.visibleOthers[0]!.position as { x: number }).x = 0;
-    expect([...state.units.byId.values()]).toEqual(before);
+    view.memory.heights[0] = 9;
+    view.memory.explored[0] = 0;
+    view.visible[0] = 0;
+    expect({ units: [...state.units.byId.values()], factions: state.factions }).toEqual(before);
+  });
+
+  test('T22.8 a fogged enemy is absent from the view, and a visible enemy has no state or moveIntent', () => {
+    const registry = { Eye: fixtureType('Eye', { sightRange: () => 3, initialState: () => ({ secret: 7 }) }) };
+    const eye = (factionId: number, i: number, j: number) => ({ typeId: 'Eye', factionId, position: { x: 1000 * i + 500, z: 1000 * j + 500 } });
+    // Enemy 2 is in open sight; enemy 3, as close, is behind the Blocking cell (1, 1).
+    const state = world(registry, ['....', '.#..', '....', '....'], 2, [eye(1, 0, 0), eye(2, 0, 2), eye(2, 2, 2)]);
+    const style = { fogCost: 1, dangerCost: 0, crowdCost: 0 };
+    for (const id of [2, 3]) state.units.byId.get(id)!.moveIntent = { target: cell(3, 3), style };
+    const view = buildFactionView(registry, state, 1);
+    expect(view.visibleOthers.map((u) => u.id)).toEqual([2]);
+    expect(view.visibleOthers[0]).not.toHaveProperty('state');
+    expect(view.visibleOthers[0]).not.toHaveProperty('moveIntent');
+  });
+
+  test("T29.3 a visible other-faction unit carries maxHealth from its owner's Tech state, and no other faction's Tech state is in the view", () => {
+    const registry = {
+      Eye: fixtureType('Eye', { sightRange: () => 2, maxHealth: (f) => 100 + ((f.tech as { bonus?: number }).bonus ?? 0) }),
+    };
+    const units = [0, 1].map((k) => ({ typeId: 'Eye', factionId: k + 1, position: { x: 500, z: 1000 * k + 500 } }));
+    const startingState = [
+      { factionId: 1, tech: { bonus: 1, name: 'tech-of-1' } },
+      { factionId: 2, tech: { bonus: 4321, name: 'tech-of-2' } },
+    ];
+    const state = loadSimState(registry, loadLevel({ ...levelJson(['..'], 2, units), startingState }), 0);
+    const view = buildFactionView(registry, state, 1);
+    expect(view.ownUnits.map((u) => u.maxHealth)).toEqual([101]);
+    expect(view.visibleOthers.map((u) => [u.id, u.maxHealth])).toEqual([[2, 4421]]);
+    expect(JSON.stringify(view)).not.toContain('tech-of-2');
   });
 });

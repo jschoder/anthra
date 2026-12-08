@@ -2,6 +2,7 @@ import { type BehaviourResult, validateResult } from './behaviour';
 import { hitsBlocking, unitsOverlap } from './collision';
 import { type FactionId, type MatchConfig, validateConfig } from './config';
 import type { Faction } from './faction';
+import { refreshTerrainMemory } from './fog';
 import { type Grid, type PackedGrid, copyGrid, packGrid } from './grid';
 import { createHasher } from './hash';
 import type { Level } from './level';
@@ -76,7 +77,7 @@ export function createMatch(
       // Pathing: ticket 14.
       moveUnits(registry, state);
       // Deaths: ticket 15.
-      // Terrain memory refresh: ticket 11.
+      refreshTerrainMemory(registry, state);
       return state.tick;
     },
     factionView(factionId) {
@@ -98,22 +99,36 @@ export function createMatch(
       hasher.int(grid.width);
       hasher.int(grid.depth);
       for (const row of grid.cells) for (const c of row) hasher.int(c.height);
-      hasher.plain(factions);
+      hasher.plain(factions.map(({ terrainMemory: _, ...faction }) => faction));
+      for (const { terrainMemory } of factions) {
+        for (const v of terrainMemory.explored) hasher.int(v);
+        for (const v of terrainMemory.heights) hasher.int(v);
+      }
       hasher.plain([...units.byId.values()]);
       return hasher.digest();
     },
   };
 }
 
-/** A Match's state at Tick 0: the Level's Grid, its factions' starting state, then its units ([46]). */
+/**
+ * A Match's state at Tick 0: the Level's Grid, its factions' starting state, then its units ([46]), then the load
+ * refresh of Terrain memory, which for Neutral starts as the full Grid and for every other faction empty ([26]).
+ */
 export function loadSimState(registry: UnitTypeRegistry, level: Level, seed: number): SimState {
   const grid = copyGrid(level.grid);
+  const cellCount = grid.width * grid.depth;
   const factions: Faction[] = level.startingState.map(({ tech, doctrine }, id) => ({
     id,
     tech: structuredClone(tech),
     doctrine: structuredClone(doctrine),
+    terrainMemory:
+      id === 0
+        ? { heights: packGrid(grid).heights, explored: new Uint8Array(cellCount).fill(1) }
+        : { heights: new Uint8Array(cellCount), explored: new Uint8Array(cellCount) },
   }));
-  return { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed) };
+  const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed) };
+  refreshTerrainMemory(registry, state);
+  return state;
 }
 
 /**

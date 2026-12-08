@@ -147,7 +147,7 @@ describe('speed limits', () => {
   });
 
   test("another faction sees a unit's speed", () => {
-    const type = fixtureType('Mover', { behavior: mover(cell(5, 0)) });
+    const type = fixtureType('Mover', { behavior: mover(cell(5, 0)), sightRange: () => 9 });
     const units = [
       { typeId: 'Mover', factionId: 1, position: { x: 500, z: 500 } },
       { typeId: 'Mover', factionId: 2, position: { x: 500, z: 1500 } },

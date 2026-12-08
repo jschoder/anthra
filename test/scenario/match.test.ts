@@ -57,11 +57,17 @@ describe('Match skeleton', () => {
     const factions = [1, 2].map((id) => ({ id, player: { ai: 'Idle' } }));
     const match = createMatch(fixtureRegistry, level(['..'], 2), { factions }, 0);
     match.step();
-    expect([0, 1, 2].map((id) => match.factionView(id))).toEqual([
-      { tick: 1, factionId: 0, ownUnits: [], visibleOthers: [] },
-      { tick: 1, factionId: 1, ownUnits: [], visibleOthers: [] },
-      { tick: 1, factionId: 2, ownUnits: [], visibleOthers: [] },
-    ]);
+    // Neutral alone starts with the whole Grid explored; with no units, nobody sees anything.
+    const view = (factionId: number, explored: number) => ({
+      tick: 1,
+      factionId,
+      bounds: { width: 1, depth: 2 },
+      memory: { heights: new Uint8Array([0, 0]), explored: new Uint8Array([explored, explored]) },
+      visible: new Uint8Array([0, 0]),
+      ownUnits: [],
+      visibleOthers: [],
+    });
+    expect([0, 1, 2].map((id) => match.factionView(id))).toEqual([view(0, 1), view(1, 0), view(2, 0)]);
   });
 
   test('a Faction view of a faction the Level does not have throws', () => {

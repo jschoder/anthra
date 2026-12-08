@@ -1,5 +1,8 @@
 import type { FactionId } from './config';
-import type { Faction } from './faction';
+import { type Cell, cellOf } from './coords';
+import type { Faction, TerrainMemory } from './faction';
+import { visibleSet } from './fog';
+import { type CellData, OFF_MAP, height, onMap } from './grid';
 import type { SimState, Tick } from './match';
 import { type KeyedRng, RngPhase, keyedRng } from './rng';
 import type { Unit, UnitId } from './unit';
@@ -11,13 +14,22 @@ export type ViewUnit = Unit & { readonly maxHealth: number };
 /** What other factions see of a unit: its Observable fields ([29]). */
 export type ObservableUnit = Pick<ViewUnit, 'id' | 'typeId' | 'factionId' | 'position' | 'heading' | 'speed' | 'health' | 'maxHealth'>;
 
-/** Everything one Faction may know: pure data, built only by `buildFactionView`. */
+/**
+ * Everything one Faction may know: pure data, built only by `buildFactionView`. Its grid data is typed arrays with
+ * Cell (i, j) at index `i * depth + j`; read it through `cellAt` and `isVisible`, which work on the receiving side too.
+ */
 export interface FactionView {
   readonly tick: Tick;
   readonly factionId: FactionId;
+  /** The public map bounds ([26]). */
+  readonly bounds: { readonly width: number; readonly depth: number };
+  /** The faction's Terrain memory ([26]). */
+  readonly memory: TerrainMemory;
+  /** 1 for each cell in the faction's Visible set ([25]). */
+  readonly visible: Uint8Array;
   /** The faction's own units with every field, in ascending UnitId. */
   readonly ownUnits: readonly ViewUnit[];
-  /** Other factions' units with Observable fields only, in ascending UnitId. Fog filtering arrives with ticket 11. */
+  /** Other factions' units whose Cell is visible, with Observable fields only, in ascending UnitId. */
   readonly visibleOthers: readonly ObservableUnit[];
 }
 
@@ -37,15 +49,42 @@ export function viewUnit(registry: UnitTypeRegistry, factions: readonly Faction[
  * at the start of the Behaviours phase, for its units' Behaviours. A snapshot: it shares nothing with `state`.
  */
 export function buildFactionView(registry: UnitTypeRegistry, state: SimState, factionId: FactionId): FactionView {
+  const { width, depth } = state.grid;
+  const visible = visibleSet(registry, state, factionId);
+  const memory = state.factions[factionId]!.terrainMemory;
   const ownUnits: ViewUnit[] = [];
   const visibleOthers: ObservableUnit[] = [];
   for (const unit of state.units.byId.values()) {
-    const copy = viewUnit(registry, state.factions, unit);
-    const { id, typeId, factionId: owner, position, heading, speed, health, maxHealth } = copy;
-    if (owner === factionId) ownUnits.push(copy);
-    else visibleOthers.push({ id, typeId, factionId: owner, position, heading, speed, health, maxHealth });
+    if (unit.factionId === factionId) {
+      ownUnits.push(viewUnit(registry, state.factions, unit));
+      continue;
+    }
+    const { i, j } = cellOf(unit.position);
+    if (!visible[i * depth + j]) continue;
+    const { id, typeId, factionId: owner, position, heading, speed, health, maxHealth } = viewUnit(registry, state.factions, unit);
+    visibleOthers.push({ id, typeId, factionId: owner, position, heading, speed, health, maxHealth });
   }
-  return { tick: state.tick, factionId, ownUnits, visibleOthers };
+  return {
+    tick: state.tick,
+    factionId,
+    bounds: { width, depth },
+    memory: { heights: memory.heights.slice(), explored: memory.explored.slice() },
+    visible,
+    ownUnits,
+    visibleOthers,
+  };
+}
+
+/** What `view`'s faction remembers of Cell `c` ([26]): null if it is on the map and unexplored; off-map, the Blocking sentinel. */
+export function cellAt(view: FactionView, c: Cell): CellData | null {
+  if (!onMap(view.bounds, c)) return OFF_MAP;
+  const k = c.i * view.bounds.depth + c.j;
+  return view.memory.explored[k] ? { height: height(view.memory.heights[k]!) } : null;
+}
+
+/** Whether Cell `c` is in `view`'s Visible set ([25]). Off-map cells never are. */
+export function isVisible(view: FactionView, c: Cell): boolean {
+  return onMap(view.bounds, c) && view.visible[c.i * view.bounds.depth + c.j] === 1;
 }
 
 /** Unit `unitId`'s Behaviour view: its faction's `view`, with draws keyed by (seed, Tick, unit, phase) ([22]). */
