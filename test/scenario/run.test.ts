@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import type { AiPlayerFactory } from '../../src/ai/player';
+import type { Recorder } from '../../src/harness/recorder';
 import type { Registries, RunOptions } from '../../src/harness/run';
 import { runMatch } from '../../src/harness/run';
-import type { Replay } from '../../src/harness/replay';
+import { type Replay, replayMatch } from '../../src/harness/replay';
 import type { AiBinding, FactionId } from '../../src/sim/config';
 import { loadLevel } from '../../src/sim/level';
 import {
@@ -193,5 +194,93 @@ describe('headless run', () => {
       replayed.push(match.observerView());
     }
     expect(replayed).toEqual(views);
+  });
+});
+
+/** A Recorder that logs every call it gets into `calls`. */
+function spyRecorder() {
+  const calls: unknown[][] = [];
+  const recorder: Recorder = {
+    record: (tick, factionId, view, inputs) => void calls.push(['record', tick, factionId, view, inputs]),
+    end: (end, finalTick) => void calls.push(['end', end, finalTick]),
+  };
+  return { recorder, calls };
+}
+
+describe('Recorder', () => {
+  const tech = (level: number): PlayerInput => ({ kind: 'tech', tech: { level } });
+  /** Answers with `inputs` by view Tick, every `decisionInterval` Ticks. */
+  const slow = (inputs: Record<number, unknown[]>, decisionInterval?: number): AiBinding => ({
+    ai: FixtureAiId.Slow,
+    params: { inputs },
+    decisionInterval,
+  });
+  const throwAt = (tick: number): AiBinding => ({ ai: FixtureAiId.Throw, params: { tick } });
+  const cases: [string, AiBinding[], RunOptions['endPredicate']?][] = [
+    ['maxTicks', [slow({ 0: [tech(1)], 4: [tech(2)] }, 2), slow({ 3: [tech(3)] })]],
+    ['an AI error', [slow({ 0: [tech(1)] }, 2), throwAt(3)]],
+    ['an invalid input', [slow({ 0: [tech(1)] }, 2), slow({ 1: [tech(3)], 3: [{ kind: 'tech', tech: 0.5 }] })]],
+    [
+      'an end predicate error, past the last checkpoint',
+      [slow({ 0: [tech(1)] }, 2), slow({ 1: [tech(3)] })],
+      (view) => {
+        if (view.tick === 4) throw new Error('predicate failed');
+        return false;
+      },
+    ],
+  ];
+  for (const [name, players, endPredicate] of cases) {
+    test(`T32.7 a Recorder's calls during run and during replay of that run's Replay are identical: ${name}`, async () => {
+      const run = spyRecorder();
+      const replay = await runMatch(fixtureRegistries, { ...options(6, players), endPredicate, recorder: run.recorder });
+      const replayed = spyRecorder();
+      await replayMatch(JSON.parse(JSON.stringify(replay)) as Replay, fixtureRegistry, 'test-build', replayed.recorder);
+      expect(replayed.calls).toEqual(run.calls);
+      // Every applied decision is recorded, in (Tick, faction) order, then the end: the failing Tick's are not applied.
+      const decided = [[0, 1], [0, 2], [1, 2], [2, 1], [2, 2], [3, 2], [4, 1], [4, 2], [5, 2]];
+      const applied = decided.filter(([tick]) => tick! < replay.finalTick);
+      expect(run.calls.map(([kind, tick, factionId]) => (kind === 'record' ? [tick, factionId] : kind))).toEqual([...applied, 'end']);
+      expect(run.calls.at(-1)).toEqual(['end', replay.end, replay.finalTick]);
+      // Each call holds the view its AI got and the inputs it returned.
+      for (const [, tick, factionId, view] of run.calls.slice(0, -1)) expect(view).toMatchObject({ tick, factionId });
+      expect(run.calls[0]![4]).toEqual([tech(1)]);
+      expect(run.calls[1]![4]).toEqual([]);
+    });
+  }
+
+  describe('T32.8 a Recorder that throws or rejects fails the game with end reason error', () => {
+    const failing = (fail: (tick: number) => void | Promise<void>): Recorder => ({ record: (tick) => fail(tick), end: () => {} });
+    const throwing = failing((tick) => {
+      if (tick === 2) throw new Error('disk full');
+    });
+    const rejecting = failing(async (tick) => {
+      if (tick === 2) throw new Error('disk full');
+    });
+
+    for (const [name, recorder] of [
+      ['throws', throwing],
+      ['rejects', rejecting],
+    ] as const) {
+      test(`record ${name}: at the Tick its decision was applied, with a checkpoint there, and its replay fails too`, async () => {
+        const replay = await runMatch(fixtureRegistries, { ...options(6), recorder });
+        expect(replay.end).toEqual({ reason: 'error', tick: 3, message: 'Recorder: disk full' });
+        expect(replay.finalTick).toBe(3);
+        expect(replay.checkpoints.map((c) => c.tick)).toEqual([0, 3]);
+        await expect(replayMatch(replay, fixtureRegistry, 'test-build', recorder)).rejects.toThrow('disk full');
+      });
+    }
+
+    test('end throws: the run fails at its final Tick, unless it had already failed', async () => {
+      const recorder: Recorder = {
+        record: () => {},
+        end: () => {
+          throw new Error('cannot close');
+        },
+      };
+      const ok = await runMatch(fixtureRegistries, { ...options(6), recorder });
+      expect(ok.end).toEqual({ reason: 'error', tick: 6, message: 'Recorder: cannot close' });
+      const failed = await runMatch(fixtureRegistries, { ...options(6, [{ ai: FixtureAiId.Idle }, throwAt(2)]), recorder });
+      expect(failed.end).toMatchObject({ reason: 'error', tick: 2, factionId: 2 });
+    });
   });
 });

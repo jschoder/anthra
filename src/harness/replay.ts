@@ -3,6 +3,7 @@ import { loadLevel } from '../sim/level';
 import { type PlayerInput, type Tick, createMatch } from '../sim/match';
 import type { UnitTypeRegistry } from '../sim/unitType';
 import type { HeadlessConfig } from './config';
+import type { Recorder } from './recorder';
 
 export const REPLAY_FORMAT_VERSION = 1;
 
@@ -43,30 +44,42 @@ export interface Replay {
 }
 
 /**
- * Re-runs a Replay from its seed, Level and stamped inputs. Throws if it is from another build, or
- * at the first checkpoint whose state hash differs, naming its Tick.
+ * Re-runs a Replay from its seed, Level and stamped inputs to its final Tick. Throws if it is from another build, or
+ * at the first checkpoint whose state hash differs, naming its Tick. A `recorder` gets the calls the run made: each
+ * Player's decision Ticks come from its `decisionInterval`, its views are re-derived, and its inputs are the ones
+ * stamped at the next Tick ([32]).
  */
-export function replayMatch(replay: Replay, unitTypes: UnitTypeRegistry, buildId: string): void {
+export async function replayMatch(replay: Replay, unitTypes: UnitTypeRegistry, buildId: string, recorder?: Recorder): Promise<void> {
   if (replay.formatVersion !== REPLAY_FORMAT_VERSION) {
     throw new Error(`Replay format ${replay.formatVersion} is not this build's format ${REPLAY_FORMAT_VERSION}`);
   }
   if (replay.buildId !== buildId) throw new Error(`Replay is from build ${replay.buildId}, not this build ${buildId}`);
   const { config } = replay;
   const match = createMatch(unitTypes, loadLevel(replay.level), config, config.seed);
+  const players = [...config.factions].sort((a, b) => a.id - b.id);
   let tick = 0;
   let next = 0;
-  for (const checkpoint of replay.checkpoints) {
-    while (tick < checkpoint.tick) {
-      const inputsByFaction = new Map<FactionId, PlayerInput[]>();
-      for (; replay.inputs[next]?.tick === tick + 1; next++) {
-        const { factionId, input } = replay.inputs[next]!;
-        inputsByFaction.set(factionId, [...(inputsByFaction.get(factionId) ?? []), input]);
+  let checked = 0;
+  const verify = () => {
+    for (; replay.checkpoints[checked]?.tick === tick; checked++) {
+      const hash = match.stateHash();
+      if (hash !== replay.checkpoints[checked]!.hash) {
+        throw new Error(`Replay diverged at tick ${tick}: state hash ${hash}, Replay has ${replay.checkpoints[checked]!.hash}`);
       }
-      tick = match.step(inputsByFaction);
     }
-    const hash = match.stateHash();
-    if (hash !== checkpoint.hash) {
-      throw new Error(`Replay diverged at tick ${tick}: state hash ${hash}, Replay has ${checkpoint.hash}`);
+  };
+  verify();
+  while (tick < replay.finalTick) {
+    const inputsByFaction = new Map<FactionId, PlayerInput[]>();
+    for (; replay.inputs[next]?.tick === tick + 1; next++) {
+      const { factionId, input } = replay.inputs[next]!;
+      inputsByFaction.set(factionId, [...(inputsByFaction.get(factionId) ?? []), input]);
     }
+    const due = recorder ? players.filter((p) => tick % (p.player.decisionInterval ?? 1) === 0) : [];
+    const views = due.map((p) => match.factionView(p.id));
+    tick = match.step(inputsByFaction);
+    verify();
+    for (const [k, p] of due.entries()) await recorder!.record(tick - 1, p.id, views[k]!, inputsByFaction.get(p.id) ?? []);
   }
+  await recorder?.end(replay.end, replay.finalTick);
 }

@@ -5,11 +5,13 @@ import { InvalidInputError } from '../sim/inputs';
 import { HASH_INTERVAL, type ObserverView, type PlayerInput, createMatch } from '../sim/match';
 import type { UnitTypeRegistry } from '../sim/unitType';
 import type { HeadlessConfig } from './config';
+import type { Recorder, RecorderRegistry } from './recorder';
 import { type Checkpoint, type EndReason, REPLAY_FORMAT_VERSION, type Replay, type StampedInput } from './replay';
 
 export interface Registries {
   readonly unitTypes: UnitTypeRegistry;
   readonly aiPlayers: AiPlayerRegistry;
+  readonly recorders: RecorderRegistry;
 }
 
 export interface RunOptions {
@@ -19,12 +21,14 @@ export interface RunOptions {
   readonly buildId: string;
   /** Checked after every step; true ends the run. */
   readonly endPredicate?: (view: ObserverView) => boolean;
+  /** Called with each AI decision once its inputs are applied, and at the end ([32]). */
+  readonly recorder?: Recorder;
 }
 
 /** Plays a Match headless and returns its Replay. Throws only on load errors. */
 export async function runMatch(
   registries: Registries,
-  { config, level, buildId, endPredicate }: RunOptions,
+  { config, level, buildId, endPredicate, recorder }: RunOptions,
 ): Promise<Replay> {
   const match = createMatch(registries.unitTypes, loadLevel(level), config, config.seed);
   const players = [...config.factions]
@@ -65,6 +69,12 @@ export async function runMatch(
         for (const input of list) inputs.push({ tick, factionId, input: structuredClone(input) });
       }
       if (tick % HASH_INTERVAL === 0) checkpoints.push({ tick, hash: match.stateHash() });
+      // Recorded once applied, so a replay, which re-derives only applied decisions, makes the same calls ([32]).
+      try {
+        for (const [k, p] of due.entries()) await recorder?.record(tick - 1, p.id, views[k]!, inputsByFaction.get(p.id)!);
+      } catch (error) {
+        return recorderError(tick, error);
+      }
       if (endPredicate?.(match.observerView())) return { reason: 'predicate' };
     }
   };
@@ -79,7 +89,17 @@ export async function runMatch(
     const message = messageOf(error);
     end = error instanceof InvalidInputError ? { reason: 'error', tick, factionId: error.factionId, message } : { reason: 'error', tick, message };
   }
+  try {
+    await recorder?.end(end, tick);
+  } catch (error) {
+    if (end.reason !== 'error') end = recorderError(tick, error); // else the first failure stands
+  }
   return { formatVersion: REPLAY_FORMAT_VERSION, buildId, config, level, inputs, checkpoints, finalTick: tick, end };
+}
+
+/** A Recorder's error fails the game like an AI error, naming no faction ([32]). */
+function recorderError(tick: number, error: unknown): EndReason {
+  return { reason: 'error', tick, message: `Recorder: ${messageOf(error)}` };
 }
 
 export function messageOf(error: unknown): string {

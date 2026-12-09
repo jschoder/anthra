@@ -12,4 +12,5 @@ export const idle: AiPlayerFactory = () => ({ act: () => [] });
 export const gameRegistries: Registries = {
   unitTypes: {}, // The game's UnitTypes, and its UnitTypeId enum, arrive with the starter roster (ticket 26).
   aiPlayers: { [AiPlayerId.Idle]: idle },
+  recorders: {}, // None yet: a training pipeline adds its own, with a RecorderId enum ([32]).
 };

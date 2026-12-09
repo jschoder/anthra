@@ -16,18 +16,21 @@ export enum FixtureAiId {
 interface FixtureParams {
   /** The Tick a failing fixture fails at. Default 0. */
   readonly tick?: number;
+  /** When set, a failing fixture fails only if its aiSeed is this one: so only one game of a Batch fails. */
+  readonly aiSeed?: number;
   /** Slow's wall-clock delay. Default 0. */
   readonly ms?: number;
   /** Slow's answers, keyed by the Tick of the view they answer. Default none. */
   readonly inputs?: Readonly<Record<number, readonly PlayerInput[]>>;
 }
 
-/** An Idle AI that runs `fail` instead at `params.tick`. */
+/** An Idle AI that runs `fail` instead at `params.tick`, if `params.aiSeed` is unset or its own. */
 const failingAt =
   (fail: (view: FactionView) => never[] | Promise<never[]>): AiPlayerFactory =>
-  (_aiSeed, params) => ({
-    act: (view) => (view.tick === ((params as FixtureParams | undefined)?.tick ?? 0) ? fail(view) : []),
-  });
+  (ownSeed, params) => {
+    const { tick = 0, aiSeed = ownSeed } = (params ?? {}) as FixtureParams;
+    return { act: (view) => (view.tick === tick && ownSeed === aiSeed ? fail(view) : []) };
+  };
 
 export const fixtureAiPlayers: AiPlayerRegistry = {
   [FixtureAiId.Idle]: idle,

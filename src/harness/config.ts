@@ -27,7 +27,7 @@ export function loadMatchConfig(json: unknown, flags: ConfigFlags): HeadlessConf
   if (!Array.isArray(raw.factions)) fail('config.factions', 'an array', raw.factions);
   return {
     level: raw.level,
-    seed: flags.seed ?? seed ?? crypto.getRandomValues(new Uint32Array(1))[0]!,
+    seed: flags.seed ?? seed ?? drawSeed(),
     maxTicks: flags.maxTicks ?? maxTicks ?? fail('config.maxTicks', 'a Tick count (or --max-ticks) in a headless run', undefined),
     factions: raw.factions.map((f: unknown, k) => {
       const path = `config.factions[${k}]`;
@@ -39,6 +39,22 @@ export function loadMatchConfig(json: unknown, flags: ConfigFlags): HeadlessConf
       return { ...loaded, colour: faction.colour };
     }),
   };
+}
+
+/** A Match config for a Batch, which sets each game's seed itself. */
+export type BatchConfig = Omit<HeadlessConfig, 'seed'>;
+
+/** Loads a Match config as `loadMatchConfig` does, for a Batch: a config that sets `seed` is a load error ([32]). */
+export function loadBatchConfig(json: unknown): BatchConfig {
+  const { seed: _, ...config } = loadMatchConfig(json, { seed: 0 }); // the flag only spares a draw
+  const { seed } = json as { seed?: unknown };
+  if (seed !== undefined) fail('config.seed', "no seed (a batch sets each game's seed from --seed)", seed);
+  return config;
+}
+
+/** A uint32 seed from crypto, for a run or batch that is given none. */
+export function drawSeed(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0]!;
 }
 
 function aiBinding(json: unknown, path: string): AiBinding {

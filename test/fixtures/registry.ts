@@ -97,5 +97,5 @@ export const eyeRegistry: UnitTypeRegistry = Object.fromEntries(
   Array.from({ length: MAX_EYE_SIGHT + 1 }, (_, r) => [`Eye${r}`, fixtureType(`Eye${r}`, { sightRange: () => r })]),
 );
 
-/** What the test CLI entry passes to `runCli`. */
-export const fixtureRegistries: Registries = { unitTypes: fixtureRegistry, aiPlayers: fixtureAiPlayers };
+/** The fixture registries. The test CLI entry adds the fixture Recorders, which need Node (browser tests import this). */
+export const fixtureRegistries: Registries = { unitTypes: fixtureRegistry, aiPlayers: fixtureAiPlayers, recorders: {} };

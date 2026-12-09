@@ -1,8 +1,9 @@
-import { existsSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { HASH_INTERVAL } from '../../src/sim/match';
 import { FixtureAiId } from '../fixtures/aiPlayers';
+import { FixtureRecorderId } from '../fixtures/recorders';
 import { levelJson } from '../fixtures/world';
 import { cli, matchDir, readJson, readReplay, writeJson } from './helpers';
 
@@ -136,6 +137,32 @@ describe('run and replay', () => {
     const { config: _, ...rest } = firstResolvesLast;
     const { config: __, ...other } = runWith(0, 40);
     expect(other).toEqual(rest);
+  });
+
+  test("run --recorder and replay --recorder make the same Recorder calls, each into its Replay's directory", () => {
+    const inputs = { 1: [{ kind: 'tech', tech: { level: 1 } }] };
+    const dir = idleMatchDir({ factions: [idle(1), { id: 2, player: { ai: FixtureAiId.Slow, params: { inputs }, decisionInterval: 2 } }] });
+    const { Log } = FixtureRecorderId;
+    expect(cli(dir, 'run', 'match.json', '--recorder', Log, '--out', 'a')).toMatchObject({ status: 0, stderr: '' });
+    mkdirSync(join(dir, 'b'));
+    copyFileSync(join(dir, 'a/replay.json'), join(dir, 'b/replay.json'));
+    expect(cli(dir, 'replay', 'b/replay.json', '--recorder', Log)).toMatchObject({ status: 0, stderr: '' });
+    const lines = readFileSync(join(dir, 'a/recorder.jsonl'), 'utf8').trimEnd().split('\n');
+    // Faction 1 decides on every Tick, faction 2 on the even ones; then the end.
+    const { maxTicks } = readReplay(join(dir, 'a/replay.json')).config;
+    expect(lines).toHaveLength(maxTicks + Math.ceil(maxTicks / 2) + 1);
+    expect(JSON.parse(lines.at(-1)!)).toEqual(['end', { reason: 'maxTicks' }, maxTicks]);
+    expect(readFileSync(join(dir, 'b/recorder.jsonl'), 'utf8')).toBe(`${lines.join('\n')}\n`);
+  });
+
+  test('T32.3 an unknown RecorderId is a load error: run writes no Replay, and replay exits non-zero', () => {
+    const dir = idleMatchDir();
+    const result = cli(dir, 'run', 'match.json', '--recorder', 'Nope');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/unknown RecorderId "Nope"/);
+    expect(existsSync(join(dir, 'replay.json'))).toBe(false);
+    cli(dir, 'run', 'match.json');
+    expect(cli(dir, 'replay', 'replay.json', '--recorder', 'Nope')).toMatchObject({ status: 1, stderr: expect.stringMatching(/unknown RecorderId "Nope"/) });
   });
 
   describe('T31.9 headless load errors write no Replay and exit non-zero', () => {
