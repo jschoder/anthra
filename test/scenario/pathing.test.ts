@@ -4,7 +4,7 @@ import { type Cell, cell, cellOf, centerOf } from '../../src/sim/coords';
 import { height } from '../../src/sim/grid';
 import { type Match, createMatch } from '../../src/sim/match';
 import { MAX_STEP } from '../../src/sim/movement';
-import { BLOCKED_REPATH_TICKS, pathUnits } from '../../src/sim/path';
+import { BLOCKED_REPATH_TICKS, REPATH_RADIUS, pathUnits } from '../../src/sim/path';
 import { MoveOutcome } from '../../src/sim/unit';
 import { MAX_RADIUS, type UnitType } from '../../src/sim/unitType';
 import { type ViewUnit, cellAt } from '../../src/sim/view';
@@ -102,6 +102,112 @@ describe('re-path triggers', () => {
     // Round the wall: the first turning point is beside it.
     expect(converted.path.length).toBeGreaterThan(1);
     expect([0, 2]).toContain(converted.path[0]!.j);
+  });
+});
+
+describe('T34.12 the Terrain memory trigger', () => {
+  /** A field of `REPATH_RADIUS + 2` rows of 7 cells, Blocking only at `walls`. */
+  const field = (...walls: Cell[]) =>
+    Array.from({ length: REPATH_RADIUS + 2 }, (_, i) => Array.from({ length: 7 }, (_, j) => (walls.some((w) => w.i === i && w.j === j) ? '#' : '.')).join(''));
+  /**
+   * A unit that never moves, seeing the whole field, wants (0, 6) from (0, 0), then in Tick 2 sets Cell `changed` to
+   * height `h`: its `repathPending` and Path after Tick 2, and again after Tick 3.
+   */
+  const aroundChange = (rows: string[], changed: Cell, h: 0 | 1) => {
+    const type = scripted(
+      { 1: { moveIntent: intentTo(0, 6) }, 2: { effects: [{ kind: 'terrain', cell: changed, height: h }] } },
+      { maxSpeed: () => 0, sightRange: () => REPATH_RADIUS + 4 },
+    );
+    const match = matchOf([type], rows, [{ typeId: 'Scripted', x: 500, z: 500 }]);
+    match.step();
+    const before = firstUnit(match).path;
+    match.step();
+    // The faction saw the change.
+    expect(cellAt(match.factionView(1), changed)).toEqual({ height: h });
+    const { repathPending, path } = firstUnit(match);
+    match.step();
+    return { before, changeTick: { repathPending, path }, nextTick: { repathPending: firstUnit(match).repathPending, path: firstUnit(match).path } };
+  };
+
+  // The unit's remaining path is the straight line X = 500: column REPATH_RADIUS lies 1000 · REPATH_RADIUS − 500
+  // sub-units from it, within REPATH_RADIUS cells, and the next column beyond.
+  const near = cell(REPATH_RADIUS, 3);
+  const far = cell(REPATH_RADIUS + 1, 3);
+  test.each<[string, string[], Cell, 0 | 1, boolean]>([
+    ['Blocking→walkable within REPATH_RADIUS re-paths the next Tick', field(near), near, 0, true],
+    ['Blocking→walkable outside it doesn’t', field(far), far, 0, false],
+    ['walkable→Blocking within REPATH_RADIUS re-paths the next Tick', field(), near, 1, true],
+    ['walkable→Blocking outside it doesn’t', field(), far, 1, false],
+  ])('T34.12 %s', (_, rows, changed, h, repaths) => {
+    expect(REPATH_RADIUS).toBeGreaterThan(0);
+    const { before, changeTick, nextTick } = aroundChange(rows, changed, h);
+    expect(before).toEqual([cell(0, 6)]);
+    expect(changeTick).toEqual({ repathPending: repaths, path: before });
+    expect(nextTick.repathPending).toBe(false);
+  });
+
+  test('T34.12 a change only another faction sees doesn’t re-path', () => {
+    // As above, but the unit sees only its own Cell; a faction-2 Eye sees the wall dug out.
+    const type = scripted({ 1: { moveIntent: intentTo(0, 6) }, 2: { effects: [{ kind: 'terrain', cell: near, height: 0 }] } }, { maxSpeed: () => 0 });
+    const eye = fixtureType('Eye', { sightRange: () => REPATH_RADIUS + 4 });
+    const match = matchOf([type, eye], field(near), [
+      { typeId: 'Scripted', x: 500, z: 500 },
+      { typeId: 'Eye', ...centerOf(cell(REPATH_RADIUS + 1, 6)), factionId: 2 },
+    ], 2);
+    match.step();
+    match.step();
+    expect([cellAt(match.factionView(1), near), cellAt(match.factionView(2), near)]).toEqual([null, { height: 0 }]);
+    expect(firstUnit(match)).toMatchObject({ path: [cell(0, 6)], repathPending: false });
+  });
+
+  test('T34.12 the remaining path is a polyline: a change beside a later leg, far from the unit, re-paths', () => {
+    // A U-shaped corridor of side n = 6 · REPATH_RADIUS round a solid block, a wall column beyond its far leg. A Neutral
+    // unit that never moves, at (0, 0), wants (n, 0): up X = 0, across Z = n, down X = n. In Tick 2 it digs out the
+    // wall beside the middle of the far leg, which a Neutral Eye sees; that cell is over REPATH_RADIUS cells from the
+    // unit and from every straight line between it and a waypoint.
+    const n = 6 * REPATH_RADIUS;
+    const rows = Array.from({ length: n + 2 }, (_, i) =>
+      Array.from({ length: n + 1 }, (_, j) => ((i > 0 && i < n && j < n) || i === n + 1 ? '#' : '.')).join(''),
+    );
+    const dug = cell(n + 1, n / 2);
+    const type = scripted({ 1: { moveIntent: intentTo(n, 0) }, 2: { effects: [{ kind: 'terrain', cell: dug, height: 0 }] } }, { maxSpeed: () => 0 });
+    const eye = fixtureType('Eye', { sightRange: () => 1 });
+    const match = matchOf([type, eye], rows, [
+      { typeId: 'Scripted', x: 500, z: 500, factionId: 0 },
+      { typeId: 'Eye', ...centerOf(cell(n, n / 2)), factionId: 0 },
+    ], 0);
+    match.step();
+    expect(firstUnit(match)).toMatchObject({ path: [cell(0, n), cell(n, n), cell(n, 0)], repathPending: false });
+    match.step();
+    expect(cellAt(match.factionView(0), dug)).toEqual({ height: 0 });
+    expect(firstUnit(match).repathPending).toBe(true);
+  });
+
+  test('T34.12 a wall dug out beside the path re-routes it through the gap the next Tick', () => {
+    const { before, changeTick, nextTick } = aroundChange(['...#...', '.......'], cell(0, 3), 0);
+    // Round the wall at first.
+    expect(before.length).toBeGreaterThan(1);
+    expect(changeTick).toEqual({ repathPending: true, path: before });
+    expect(nextTick).toEqual({ repathPending: false, path: [cell(0, 6)] });
+  });
+
+  test.each([
+    ['unexplored→walkable never re-paths', ['..........', '..........', '..........'], 0],
+    ['unexplored→Blocking within REPATH_RADIUS re-paths once', ['..........', '..........', '....#.....'], 1],
+  ])('T34.12 %s', (_, rows, repaths) => {
+    // A unit seeing 1 cell walks the middle row into the unexplored field, each Tick seeing new cells beside its path.
+    const type = fixtureType('Walker', { sightRange: () => 1, behavior: mover(cell(1, 9)) });
+    const match = matchOf([type], rows, [{ typeId: 'Walker', x: 1500, z: 500 }]);
+    const explored = () => match.factionView(1).memory.explored.reduce((sum, v) => sum + v, 0);
+    const start = explored();
+    let pending = 0;
+    for (let t = 0; t < 200 && firstUnit(match).moveOutcome === null; t++) {
+      match.step();
+      if (firstUnit(match).repathPending) pending++;
+    }
+    expect(firstUnit(match).moveOutcome).toBe(MoveOutcome.Arrived);
+    expect(explored()).toBeGreaterThan(start);
+    expect(pending).toBe(repaths);
   });
 });
 

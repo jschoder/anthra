@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import type { BehaviourResult, Effect } from '../../src/sim/behaviour';
 import { type Cell, cell, centerOf } from '../../src/sim/coords';
+import { packedCellAt } from '../../src/sim/grid';
 import { type Match, createMatch } from '../../src/sim/match';
 import type { UnitId } from '../../src/sim/unit';
 import type { UnitType } from '../../src/sim/unitType';
@@ -118,6 +119,26 @@ describe('damage and heal', () => {
     ]);
     expect(healthsOver(match, 3, 3)).toEqual([90, 90, 95]);
     expect(match.observerView().units[0]!.factionId).toBe(0);
+  });
+
+  test.each([
+    ['Neutral from the start', 0, {}],
+    ['converting in the same Tick', 2, { convertToNeutral: true as const }],
+  ])("T49.4 a Neutral emitter's heal, Spawn and terrain Effects apply: one %s", (_, factionId, converts) => {
+    // Unit 1 hits unit 3 in Tick 1; in Tick 2 unit 2 heals it, spawns a Blocker at Cell (1, 0) and raises Cell (2, 0).
+    const hitter = scripted('Hitter', { 1: { effects: [damage(3, 30)] } });
+    const effects: Effect[] = [heal(3, 10), { kind: 'spawn', typeId: 'Blocker', position: centerOf(cell(1, 0)) }, { kind: 'terrain', cell: cell(2, 0), height: 1 }];
+    const medic = scripted('Medic', { 2: { effects, ...converts } });
+    const match = matchOf([hitter, medic, fixtureType('Blocker')], [
+      { typeId: 'Hitter', factionId: 1, at: cell(0, 0) },
+      { typeId: 'Medic', factionId, at: cell(0, 2) },
+      { typeId: 'Blocker', factionId: 1, at: cell(2, 2) },
+    ]);
+    match.step();
+    match.step();
+    const { units, grid } = match.observerView();
+    expect(units.map((u) => [u.id, u.factionId, u.health])).toEqual([[1, 1, 100], [2, 0, 100], [3, 1, 80], [4, 0, 100]]);
+    expect(packedCellAt(grid, cell(2, 0)).height).toBe(1);
   });
 
   test('a unit brought to 0 earlier in the Effects phase still deals its damage: two units kill each other', () => {

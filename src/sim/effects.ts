@@ -1,7 +1,8 @@
-import type { BehaviourResult, SpawnEffect } from './behaviour';
-import { hitsBlocking, unitsOverlap } from './collision';
+import type { BehaviourResult, SpawnEffect, TerrainEffect } from './behaviour';
+import { circleHitsCell, hitsBlocking, unitsOverlap } from './collision';
 import { NEUTRAL } from './config';
 import { type Position, position } from './coords';
+import { height } from './grid';
 import type { SimState } from './match';
 import { maxSpeed } from './movement';
 import { rollTraits } from './traits';
@@ -13,8 +14,9 @@ import type { UnitTypeRegistry } from './unitType';
  * the head of its own slot ([35]). Damage floors health at 0 and heal clamps it to the target's MaxHealth; a unit at 0
  * stays until Deaths, so a later heal can save it. A target that no longer exists (it died in an earlier Tick) is
  * dropped silently, and so is damage from an emitter that is Neutral now, after commit, so one that converted this
- * Tick too ([23]). A Spawn adds a unit, and a Morph changes one, only if it fits as units stand at that point of the
- * phase, so the lower UnitId wins contested space ([35]). Terrain: ticket 19.
+ * Tick too ([23]). A Spawn adds a unit, a Morph changes one, and a terrain Effect raises a Cell only if it fits as
+ * units stand at that point of the phase, so the lower UnitId wins contested space ([35], [48]). Of two terrain Effects
+ * on one Cell, the later one wins.
  */
 export function resolveEffects(registry: UnitTypeRegistry, state: SimState, results: readonly (readonly [Unit, BehaviourResult])[]): void {
   for (const [emitter, result] of results) {
@@ -37,6 +39,7 @@ export function resolveEffects(registry: UnitTypeRegistry, state: SimState, resu
           spawn(registry, state, emitter, effect);
           continue;
         case 'terrain':
+          setHeight(registry, state, effect);
           continue;
       }
     }
@@ -90,6 +93,19 @@ function morph(registry: UnitTypeRegistry, state: SimState, unit: Unit, typeId: 
   unit.health = Math.min(unit.health, type.maxHealth(faction));
   unit.speed = Math.min(unit.speed, maxSpeed(type, unit, faction));
   unit.repathPending = true;
+}
+
+/**
+ * A terrain Effect ([48]): sets the Cell's height on the live Grid, unless a unit's circle penetrates the Cell as units
+ * stand at that point of the phase (ADR 0009); then nothing changes, with no feedback. Units at health 0 count, as they
+ * block until Deaths. Only a raise can be refused: no unit penetrates a Blocking cell, and lowering a walkable one
+ * changes nothing. Fog, Terrain memory and Pathing pick the change up at the end-of-Tick refresh ([26], [34]).
+ */
+function setHeight(registry: UnitTypeRegistry, state: SimState, { cell: c, height: h }: TerrainEffect): void {
+  for (const unit of state.units.byId.values()) {
+    if (circleHitsCell(unit.position, registry[unit.typeId]!.collisionRadius, c)) return;
+  }
+  state.grid.cells[c.i]![c.j]!.height = height(h);
 }
 
 /**

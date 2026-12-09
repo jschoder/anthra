@@ -1,5 +1,5 @@
 import type { FactionId } from './config';
-import { cellOf } from './coords';
+import { type Cell, cell, cellOf } from './coords';
 import type { Faction } from './faction';
 import type { Grid } from './grid';
 import type { SimState } from './match';
@@ -62,20 +62,27 @@ export function visibleSet(registry: UnitTypeRegistry, state: SimState, factionI
   return visible;
 }
 
-/** The Terrain memory refresh ([26]): every faction remembers the live terrain of each cell in its Visible set. */
-export function refreshTerrainMemory(registry: UnitTypeRegistry, state: SimState): void {
+/**
+ * The Terrain memory refresh ([26]): every faction remembers the live terrain of each cell in its Visible set. Returns,
+ * by FactionId, the cells whose remembered Blocking flipped, for the re-path trigger ([34]): unexplored or walkable
+ * before and Blocking now, or Blocking before and walkable now. Unexplored → walkable is no flip: both are passable.
+ */
+export function refreshTerrainMemory(registry: UnitTypeRegistry, state: SimState): Cell[][] {
   const { grid } = state;
-  for (const faction of state.factions) {
+  return state.factions.map((faction) => {
     const visible = visibleSet(registry, state, faction.id);
     const { heights, explored } = faction.terrainMemory;
+    const flipped: Cell[] = [];
     grid.cells.forEach((row, i) =>
       row.forEach((data, j) => {
         const k = i * grid.depth + j;
         if (visible[k]) {
+          if ((data.height >= 1) !== (explored[k] === 1 && heights[k]! >= 1)) flipped.push(cell(i, j));
           heights[k] = data.height;
           explored[k] = 1;
         }
       }),
     );
-  }
+    return flipped;
+  });
 }

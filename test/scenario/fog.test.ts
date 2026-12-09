@@ -81,6 +81,60 @@ describe('fog in a Match', () => {
     expect(explored()).toEqual([0, 3, 7, 8, 9]);
   });
 
+  describe('terrain changes', () => {
+    /** A Scripted unit of faction 1 at Cell (0, 0) of a 1×5 corridor, whose sight is its UnitState's `sight`, first `sight`. */
+    const corridorMatch = (script: Record<number, object>, sight: number) => {
+      const type = fixtureType('Scripted', {
+        sightRange: (unit) => unit.state.sight as number,
+        initialState: () => ({ sight }),
+        behavior: { update: (_, view) => script[view.tick] ?? {} },
+      });
+      return createMatch({ Scripted: type }, level(['.....'], 1, [at('Scripted', 1, 0, 0)]), human(1), 0);
+    };
+    const setHeight = (j: number, height: 0 | 1) => ({ effects: [{ kind: 'terrain', cell: cell(0, j), height }] });
+    /** The Z of each cell of the corridor that `mask` marks. */
+    const marked = (mask: Uint8Array) => [...mask].flatMap((v, j) => (v ? [j] : []));
+
+    test("T25.10 changing a cell's height between Ticks changes the next Tick's visible set; nothing is cached across Ticks", () => {
+      // Seeing the whole corridor, the unit raises Cell (0, 1), lowers it, then raises it again.
+      const match = corridorMatch({ 1: setHeight(1, 1), 2: setHeight(1, 0), 3: setHeight(1, 1) }, 4);
+      expect(marked(match.factionView(1).visible)).toEqual([0, 1, 2, 3, 4]);
+      const seen = [1, 2, 3].map(() => {
+        match.step();
+        return marked(match.factionView(1).visible);
+      });
+      // The wall's own face stays visible.
+      expect(seen).toEqual([[0, 1], [0, 1, 2, 3, 4], [0, 1]]);
+    });
+
+    test('T26.2 a cell whose height changes out of sight keeps its old entry until it is visible again, then updates at that Tick’s end refresh', () => {
+      // The unit explores the corridor, looks away in Tick 1, raises Cell (0, 3) in Tick 2 and looks again in Tick 4.
+      const match = corridorMatch({ 1: { state: { sight: 0 } }, 2: setHeight(3, 1), 4: { state: { sight: 4 } } }, 4);
+      const remembered = () => cellAt(match.factionView(1), cell(0, 3));
+      const history = [1, 2, 3, 4].map(() => {
+        match.step();
+        return [packedCellAt(match.observerView().grid, cell(0, 3)).height, remembered(), isVisible(match.factionView(1), cell(0, 3))];
+      });
+      expect(history).toEqual([
+        [0, { height: 0 }, false],
+        [1, { height: 0 }, false],
+        [1, { height: 0 }, false],
+        [1, { height: 1 }, true],
+      ]);
+    });
+
+    test("T26.3 Neutral's memory equals the full Grid at Tick 0, and after an unseen change it holds the old data", () => {
+      // Neutral has no units; a faction-1 unit raises Cell (0, 3) in Tick 1.
+      const match = corridorMatch({ 1: setHeight(3, 1) }, 0);
+      const { grid } = match.observerView();
+      const neutral = () => match.factionView(0).memory;
+      expect(neutral()).toEqual({ heights: grid.heights, explored: new Uint8Array(5).fill(1) });
+      match.step();
+      expect(packedCellAt(match.observerView().grid, cell(0, 3)).height).toBe(1);
+      expect(neutral()).toEqual({ heights: grid.heights, explored: new Uint8Array(5).fill(1) });
+    });
+  });
+
   test('T26.6 a faction that loses all its units keeps its Terrain memory', () => {
     // Faction 1's only unit, an Eye, is killed in Tick 1 by a faction-2 unit that sees only its own Cell.
     const registry = {

@@ -10,7 +10,7 @@ import { createHasher } from './hash';
 import { applyInputs } from './inputs';
 import type { Level } from './level';
 import { moveUnits } from './movement';
-import { pathUnits } from './path';
+import { pathUnits, repathOnTerrainChange } from './path';
 import { RngPhase, keyedRng } from './rng';
 import { rollTraits } from './traits';
 import { type FlagId, type Unit, type Units, createUnits } from './unit';
@@ -130,12 +130,12 @@ export function createMatch(
       recruit(registry, state);
       const results = runBehaviours(registry, state);
       commit(registry, state, results);
-      // Effects, with Morph: terrain is ticket 19's.
       resolveEffects(registry, state, results);
       pathUnits(registry, state);
       moveUnits(registry, state);
       removeDead(registry, state);
-      refreshTerrainMemory(registry, state);
+      const flipped = refreshTerrainMemory(registry, state);
+      repathOnTerrainChange(state, flipped);
       return state.tick;
     },
     factionView(factionId) {

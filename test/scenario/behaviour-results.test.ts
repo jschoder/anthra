@@ -25,7 +25,7 @@ const traits = { courage: 0, sociability: TRAIT_MAX, loyalty: 7, charisma: 500 }
 const spawn = { kind: 'spawn', typeId: FixtureUnitTypeId.Blocker, position: { x: 500, z: 1500 } };
 
 describe('BehaviourResult validation', () => {
-  test('a result with every field well-formed passes, and for now applies all but its terrain Effects', () => {
+  test('a result with every field well-formed passes and applies', () => {
     const moveIntent = { target: { i: -3, j: 99 }, style: { fogCost: 1000, dangerCost: 3, crowdCost: 2 }, fitRadius: MAX_RADIUS };
     const match = matchReturning({
       state: { count: 4, tag: 'b' },
@@ -39,8 +39,8 @@ describe('BehaviourResult validation', () => {
         { kind: 'heal', target: 1, amount: 1 },
         { ...spawn, position: { x: -5, z: 0 }, heading: HEADING_STEPS - 1, traits },
         spawn,
-        { kind: 'terrain', cell: { i: 1, j: 2 }, height: 1 },
-        { kind: 'terrain', cell: { i: 0, j: 0 }, height: 0 },
+        { kind: 'terrain', cell: { i: 1, j: 1 }, height: 1 },
+        { kind: 'terrain', cell: { i: 1, j: 0 }, height: 0 },
       ],
     });
     const before = match.observerView().units;
@@ -50,7 +50,8 @@ describe('BehaviourResult validation', () => {
     const { heading, position, speed } = after[0]!;
     // The off-map target is committed, then found Unreachable in the Pathing phase ([34]). The unit converts at commit
     // and morphs, keeping the shared `count`; then its damage is dropped, as it is Neutral, and its heal finds it at
-    // full health. The off-map spawn is refused; the other one spawns unit 3, Neutral like its emitter.
+    // full health. The off-map spawn is refused; the other one spawns unit 3, Neutral like its emitter. Cell (1, 1) is
+    // raised, and Cell (1, 0), walkable, stays so.
     const committed = {
       typeId: FixtureUnitTypeId.Counter,
       factionId: 0,
@@ -63,6 +64,7 @@ describe('BehaviourResult validation', () => {
       before[1],
       expect.objectContaining({ id: 3, typeId: FixtureUnitTypeId.Blocker, factionId: 0, position: spawn.position }),
     ]);
+    expect([...match.observerView().grid.heights]).toEqual([0, 0, 0, 0, 1, 0]);
   });
 
   test("a committed state is a copy: changing the returned object afterwards leaves the Match's state unchanged", () => {
@@ -138,9 +140,6 @@ describe('BehaviourResult validation', () => {
     ['a spawn heading of HEADING_STEPS', { effects: [{ ...spawn, heading: HEADING_STEPS }] }, new RegExp(`result\\.effects\\[0\\]\\.heading: expected an integer in 0\\.\\.${HEADING_STEPS - 1}, got ${HEADING_STEPS}$`)],
     ['a negative spawn heading', { effects: [{ ...spawn, heading: -1 }] }, /result\.effects\[0\]\.heading: expected an integer in 0\.\.\d+, got -1$/],
     ['an unknown spawn trait', { effects: [{ ...spawn, traits: { ...traits, greed: 1 } }] }, /traits\.greed: expected no such field/],
-    ['a terrain Effect off the map', { effects: [{ kind: 'terrain', cell: { i: 2, j: 0 }, height: 1 }] }, /result\.effects\[0\]\.cell: expected an on-map cell, got \(2, 0\)$/],
-    ['a terrain Effect at a negative cell', { effects: [{ kind: 'terrain', cell: { i: 0, j: -1 }, height: 0 }] }, /result\.effects\[0\]\.cell: expected an on-map cell, got \(0, -1\)$/],
-    ['a terrain Effect to height 2', { effects: [{ kind: 'terrain', cell: { i: 0, j: 0 }, height: 2 }] }, /result\.effects\[0\]\.height: expected an integer in 0\.\.1, got 2$/],
     ['a later malformed Effect', { effects: [spawn, spawn, { kind: 'heal', target: 1, amount: -3 }] }, /result\.effects\[2\]\.amount: /],
   ])('a result with %s throws, naming the field', (_, result, message) => {
     const match = matchReturning(result);
@@ -154,6 +153,16 @@ describe('BehaviourResult validation', () => {
     ['goes below 0', { ...traits, charisma: -1 }, /traits\.charisma: expected an integer in 0\.\.\d+, got -1$/],
   ])('T42.3 a Spawn Effect whose traits %s is a malformed result and throws', (_, spawnTraits, message) => {
     const match = matchReturning({ effects: [{ ...spawn, traits: spawnTraits }] });
+    expect(() => match.step()).toThrow(message);
+  });
+
+  test.each<[string, unknown, RegExp]>([
+    ['off the map', { kind: 'terrain', cell: { i: 2, j: 0 }, height: 1 }, /result\.effects\[0\]\.cell: expected an on-map cell, got \(2, 0\)$/],
+    ['at a negative cell', { kind: 'terrain', cell: { i: 0, j: -1 }, height: 0 }, /result\.effects\[0\]\.cell: expected an on-map cell, got \(0, -1\)$/],
+    ['to height 2', { kind: 'terrain', cell: { i: 0, j: 0 }, height: 2 }, /result\.effects\[0\]\.height: expected an integer in 0\.\.1, got 2$/],
+    ['to height -1', { kind: 'terrain', cell: { i: 0, j: 0 }, height: -1 }, /result\.effects\[0\]\.height: expected an integer in 0\.\.1, got -1$/],
+  ])('T48.5 a terrain Effect %s is a malformed result and throws', (_, terrain, message) => {
+    const match = matchReturning({ effects: [terrain] });
     expect(() => match.step()).toThrow(message);
   });
 });

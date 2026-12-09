@@ -12,6 +12,9 @@ import { type FactionView, buildFactionView } from './view';
 /** Consecutive rejected steps after which a unit is stuck and re-paths ([19], [34]). Tuning. */
 export const BLOCKED_REPATH_TICKS = 10;
 
+/** How near, in cells, a unit's remaining path must pass a Terrain memory change for it to re-path ([34]). Tuning. */
+export const REPATH_RADIUS = 2;
+
 /**
  * The Pathing phase ([34], ADR 0014): each unit with `repathPending`, in ascending UnitId, has the flag cleared and,
  * with an intent, gets a fresh Path planned on its faction's view of the state at the start of the phase, and its
@@ -43,6 +46,28 @@ export function pathUnits(registry: UnitTypeRegistry, state: SimState): void {
       unit.moveIntent = null;
       unit.path = [];
       unit.moveOutcome = MoveOutcome.Unreachable;
+    }
+  }
+}
+
+/**
+ * The Terrain memory trigger ([34]): sets `repathPending` on each unit whose remaining path passes within
+ * REPATH_RADIUS cells of a cell in `flipped`, by FactionId, as the end-of-Tick refresh returns them for its faction.
+ * The remaining path is the polyline from the unit's Position through its waypoints' centres; within is the sweep
+ * predicate at REPATH_RADIUS cells, so some point of the cell lies nearer than that. A unit with no Path has none.
+ */
+export function repathOnTerrainChange(state: SimState, flipped: readonly (readonly Cell[])[]): void {
+  const reach = REPATH_RADIUS * SUB_UNITS;
+  for (const unit of state.units.byId.values()) {
+    const cells = flipped[unit.factionId]!;
+    let from = unit.position;
+    for (const waypoint of unit.path) {
+      const to = centerOf(waypoint);
+      if (cells.some((c) => sweepHits(from, to, reach, c))) {
+        unit.repathPending = true;
+        break;
+      }
+      from = to;
     }
   }
 }
