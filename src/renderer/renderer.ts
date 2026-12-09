@@ -59,7 +59,7 @@ export function startRenderer(canvas: HTMLCanvasElement, view: FactionView | Obs
   const terrain = createTerrain(scene, bounds.width, bounds.depth, casters);
   const units = createUnitLayer(scene, camera, setup.unitTypes, setup.visuals);
   casters.push(...units.casters);
-  const intake = createViewIntake(setup.unitTypes, colourOf);
+  const intake = createViewIntake(setup.unitTypes, setup.visuals, colourOf);
   const flagIntake = createFlagIntake(colourOf);
   const flags = createFlagLayer(scene, camera);
   const receive = (drawn: RendererView) => {

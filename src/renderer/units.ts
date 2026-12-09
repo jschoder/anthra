@@ -2,7 +2,7 @@ import { type ArcRotateCamera, Axis, type Mesh, MultiMaterial, type Scene, Shade
 import type { UnitTypeRegistry } from '../sim/unitType';
 import { type Rgb, rgbOf } from './factionColour';
 import { keyLightDirection } from './sun';
-import { type DrawnUnit, INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, writeInstance } from './drawnUnit';
+import { type DrawnUnit, INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_TILT_STRIDE, writeInstance } from './drawnUnit';
 import type { UnitTypeVisual, UnitTypeVisualRegistry } from './unitVisual';
 
 // The unit look chosen in the tea-light-fill prototype ([27]).
@@ -35,12 +35,16 @@ precision highp float;
 attribute vec3 position;
 attribute vec3 normal;
 attribute vec4 unitData;
+attribute vec2 unitTilt;
 #include<instancesDeclaration>
 uniform mat4 viewProjection;
+uniform float meshHeight;
 varying vec3 vLocal;
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying vec4 vUnit;
+varying vec2 vTilt;
+varying vec3 vSurfaceW;
 void main(void) {
 #include<instancesVertex>
   vec4 worldPosition = finalWorld * vec4(position, 1.0);
@@ -48,6 +52,9 @@ void main(void) {
   vWorld = worldPosition.xyz;
   vNormalW = normalize(mat3(finalWorld) * normal);
   vUnit = unitData;
+  vTilt = unitTilt;
+  // The fill surface's normal: that of the plane y / meshHeight = fill + dot(tilt, xz), the Slosh
+  vSurfaceW = normalize(mat3(finalWorld) * vec3(-meshHeight * unitTilt.x, 1.0, -meshHeight * unitTilt.y));
   gl_Position = viewProjection * worldPosition;
 }`;
 
@@ -62,7 +69,8 @@ varying vec3 vLocal;
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying vec4 vUnit;
-const vec3 UP = vec3(0.0, 1.0, 0.0);
+varying vec2 vTilt;
+varying vec3 vSurfaceW;
 const vec3 EMPTY = ${glslRgb(rgbOf(EMPTY_COLOUR))} * ${glsl(EMPTY_BRIGHTNESS)};
 const float EMPTY_OPACITY = ${glsl(EMPTY_OPACITY)};
 const float EDGE_WIDTH_PX = ${glsl(EDGE_WIDTH_PX)};
@@ -76,7 +84,9 @@ vec3 shade(vec3 n, vec3 base) {
 }
 
 void main(void) {
-  float h = vLocal.y / meshHeight;
+  // Height measured from the tilted fill plane (the Slosh), so that the fill line is where h = fill
+  float h = vLocal.y / meshHeight - dot(vTilt, vLocal.xz);
+  vec3 surface = normalize(vSurfaceW);
   vec3 colour = vUnit.rgb;
   float fill = vUnit.a;
   // Top of the smoothed fill edge
@@ -87,7 +97,7 @@ void main(void) {
   if (vWorld.y < -0.001 - fwidth(vWorld.y)) discard;
   vec3 n = normalize(vNormalW);
   bool back = dot(n, viewDirW) < 0.0;
-  // Height-linear fill with exact endpoints: fill 1 has no empty part, fill 0 no colour
+  // Height-linear fill with exact endpoints: fill 1 has no empty part, fill 0 no colour (the Slosh is 0 at both)
   bool filled = fill >= 1.0 || (fill > 0.0 && h <= fill);
 #ifdef SEE_THROUGH
   // The empty part only, blended. Just above the fill line its inner faces fade from the
@@ -99,18 +109,18 @@ void main(void) {
   // Only inside the fade, so that the faction colour never reaches the rest of the shell, not even by rounding
   if (shell < 1.0) {
     alpha = mix(1.0, EMPTY_OPACITY, shell);
-    c = mix(shade(UP, colour), c * EMPTY_OPACITY, shell) / alpha;
+    c = mix(shade(surface, colour), c * EMPTY_OPACITY, shell) / alpha;
   }
   gl_FragColor = vec4(c, alpha);
 #else
-  // The filled part. Its inner faces, seen through the empty part, are the fill surface, shaded as facing up.
+  // The filled part. Its inner faces, seen through the empty part, are the fill surface, shaded with its normal.
   // Front faces run EDGE_WIDTH_PX past the fill line and fade into the fill-surface colour (the smoothed front edge)
   float edge = 0.0;
   if (!filled) {
     if (back || fill <= 0.0 || h > edgeTop) discard;
     edge = smoothstep(fill, edgeTop, h);
   }
-  gl_FragColor = vec4(mix(shade(back ? UP : n, colour), shade(UP, colour), edge), 1.0);
+  gl_FragColor = vec4(mix(shade(back ? surface : n, colour), shade(surface, colour), edge), 1.0);
 #endif
 }`;
 
@@ -153,7 +163,7 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
       m.setVector3('keyLightW', key);
     }
   });
-  const buffers = new Map([...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0) }]));
+  const buffers = new Map([...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0), tilts: new Float32Array(0) }]));
   return {
     groups,
     casters: [...groups.values()].map((g) => g.mesh),
@@ -174,13 +184,16 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
           b.capacity = Math.max(list.length, 2 * b.capacity);
           b.matrices = new Float32Array(b.capacity * INSTANCE_MATRIX_STRIDE);
           b.data = new Float32Array(b.capacity * INSTANCE_DATA_STRIDE);
+          b.tilts = new Float32Array(b.capacity * INSTANCE_TILT_STRIDE);
           mesh.thinInstanceSetBuffer('matrix', b.matrices, INSTANCE_MATRIX_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitData', b.data, INSTANCE_DATA_STRIDE, false);
+          mesh.thinInstanceSetBuffer('unitTilt', b.tilts, INSTANCE_TILT_STRIDE, false);
         }
-        list.forEach((unit, k) => writeInstance(unit, b.matrices, b.data, k));
+        list.forEach((unit, k) => writeInstance(unit, b.matrices, b.data, b.tilts, k));
         mesh.thinInstanceCount = list.length;
         mesh.thinInstanceBufferUpdated('matrix');
         mesh.thinInstanceBufferUpdated('unitData');
+        mesh.thinInstanceBufferUpdated('unitTilt');
       }
     },
   };
@@ -225,7 +238,7 @@ function unitMaterial(scene: Scene, name: string, meshHeight: number, seeThrough
     scene,
     { vertexSource: VERTEX, fragmentSource: FRAGMENT },
     {
-      attributes: ['position', 'normal', 'unitData'],
+      attributes: ['position', 'normal', 'unitData', 'unitTilt'],
       uniforms: ['world', 'viewProjection', 'meshHeight', 'keyLightW', 'viewDirW', 'screenRightW'],
       defines: seeThrough ? ['SEE_THROUGH'] : [],
       needAlphaBlending: seeThrough,

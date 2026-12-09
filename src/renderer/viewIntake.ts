@@ -6,18 +6,24 @@ import type { UnitTypeRegistry } from '../sim/unitType';
 import type { ObservableUnit } from '../sim/view';
 import { type DrawnUnit, drawnUnit } from './drawnUnit';
 import type { FactionColours } from './factionColour';
+import { type MotionState, hopHeight, restingAt, stepMotion } from './motion';
+import type { UnitTypeVisualRegistry } from './unitVisual';
 
 export interface ViewIntake {
   /** Takes the newest view's units, which arrived at wall-clock `now` (ms). */
   receive(units: readonly ObservableUnit[], now: number): void;
-  /** The newest view's units as drawn at wall-clock `now`: one Tick behind, Position and Heading interpolated. */
+  /**
+   * The newest view's units as drawn at wall-clock `now`: one Tick behind, Position and Heading
+   * interpolated. Each call is a frame: it moves every unit's Hop and Slosh on to `now`.
+   */
   drawnAt(now: number): DrawnUnit[];
 }
 
-/** Per-unit Renderer state ([30]): the unit in the earlier and in the later of the last two views. */
+/** Per-unit Renderer state ([30]): the unit in the earlier and in the later of the last two views, and its Hop and Slosh. */
 interface RendererUnitState {
   from: ObservableUnit;
   to: ObservableUnit;
+  motionState: MotionState;
 }
 
 /** `a` to `b` at `t`, in integer sub-units: exact at both ends, and never outside them. */
@@ -31,10 +37,10 @@ function headingBetween(from: number, to: number, t: number): number {
 
 /**
  * The Renderer's intake of views ([30]): draws one Tick behind, moving each unit from the earlier of
- * the last two views to the later over one Tick of wall-clock time. Everything but Position and
- * Heading is drawn as the newest view has it.
+ * the last two views to the later over one Tick of wall-clock time. On that path it hops or rolls as its
+ * visual's `motion` says, and its fill line sloshes ([39]). Everything else is drawn as the newest view has it.
  */
-export function createViewIntake(unitTypes: UnitTypeRegistry, colourOf: FactionColours): ViewIntake {
+export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeVisualRegistry, colourOf: FactionColours): ViewIntake {
   const states = new Map<UnitId, RendererUnitState>();
   /** When the newest view arrived. */
   let arrived = 0;
@@ -48,19 +54,23 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, colourOf: FactionC
         if (state) {
           state.from = state.to;
           state.to = unit;
-        } else states.set(unit.id, { from: unit, to: unit });
+        } else states.set(unit.id, { from: unit, to: unit, motionState: restingAt(unit.position.x / SUB_UNITS, unit.position.z / SUB_UNITS, now) });
       }
       arrived = now;
     },
     drawnAt(now) {
       // Past the end of the Tick, hold on the newest view: never extrapolate.
       const t = Math.min(1, (now - arrived) / TICK_MS);
-      return Array.from(states.values(), ({ from, to }) => ({
-        ...drawnUnit(to, unitTypes[to.typeId]!, colourOf),
-        x: lerp(from.position.x, to.position.x, t) / SUB_UNITS,
-        z: lerp(from.position.z, to.position.z, t) / SUB_UNITS,
-        heading: headingBetween(from.heading, to.heading, t),
-      }));
+      return Array.from(states.values(), ({ from, to, motionState }) => {
+        const type = unitTypes[to.typeId]!;
+        const drawn = {
+          ...drawnUnit(to, type, colourOf),
+          x: lerp(from.position.x, to.position.x, t) / SUB_UNITS,
+          z: lerp(from.position.z, to.position.z, t) / SUB_UNITS,
+          heading: headingBetween(from.heading, to.heading, t),
+        };
+        return { ...drawn, ...stepMotion(motionState, drawn, now, hopHeight(type.weight, visuals[to.typeId]!.motion)) };
+      });
     },
   };
 }

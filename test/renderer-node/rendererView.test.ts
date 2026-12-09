@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { factionColours } from '../../src/renderer/factionColour';
 import { rendererView } from '../../src/renderer/rendererView';
+import { Motion } from '../../src/renderer/unitVisual';
 import { createViewIntake } from '../../src/renderer/viewIntake';
 import type { Faction } from '../../src/sim/faction';
 import { loadLevel } from '../../src/sim/level';
@@ -31,12 +32,16 @@ describe('Renderer view', () => {
     const match = createMatch(unitTypes, loadLevel(json), human(1, 2), 7);
     // Pure data, as it crosses from the Worker: the Match takes no further part.
     const view = rendererView(structuredClone(match.factionView(1)));
-    const intake = createViewIntake(unitTypes, colourOf);
+    const noMesh = () => {
+      throw new Error('no meshes in Node');
+    };
+    const visuals = { Scout: { id: 'Scout', motion: Motion.Hop, createMesh: noMesh }, Tank: { id: 'Tank', motion: Motion.Roll, createMesh: noMesh } };
+    const intake = createViewIntake(unitTypes, visuals, colourOf);
     intake.receive(view.units, 0);
     const drawn = intake.drawnAt(0);
     expect(drawn).toHaveLength(2);
     // Full health under faction 2's Tech: 300 of 300, where the baseline max health would be 100.
-    expect(drawn.find((u) => u.typeId === 'Tank')).toEqual({ id: 2, typeId: 'Tank', x: 1.5, y: 0, z: 2.5, heading: 1024, scale: 0.4, colour: colourOf(2), fill: 1 });
+    expect(drawn.find((u) => u.typeId === 'Tank')).toEqual({ id: 2, typeId: 'Tank', x: 1.5, y: 0, z: 2.5, heading: 1024, scale: 0.4, colour: colourOf(2), fill: 1, tiltX: 0, tiltZ: 0 });
   });
 
   test("a Faction view's terrain is its Terrain memory and Visible set, and its units are its own and the others it sees", () => {

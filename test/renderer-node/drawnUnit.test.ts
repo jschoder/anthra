@@ -1,7 +1,7 @@
 import { fc, test } from '@fast-check/vitest';
 import { describe, expect } from 'vitest';
 import { factionColours } from '../../src/renderer/factionColour';
-import { INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, drawnUnit, writeInstance } from '../../src/renderer/drawnUnit';
+import { INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_TILT_STRIDE, drawnUnit, writeInstance } from '../../src/renderer/drawnUnit';
 import { position } from '../../src/sim/coords';
 import type { ViewUnit } from '../../src/sim/view';
 import { HEADING_STEPS } from '../../src/sim/unit';
@@ -36,11 +36,12 @@ const viewUnit = (fields: Partial<ViewUnit> = {}): ViewUnit => ({
 function instance(unit: ViewUnit, collisionRadius = 250) {
   const matrices = new Float32Array(2 * INSTANCE_MATRIX_STRIDE).fill(NaN);
   const data = new Float32Array(2 * INSTANCE_DATA_STRIDE).fill(NaN);
-  writeInstance(drawnUnit(unit, fixtureType('T', { collisionRadius, traitRanges: FULL_TRAIT_RANGES }), colourOf), matrices, data, 1);
+  const tilts = new Float32Array(2 * INSTANCE_TILT_STRIDE).fill(NaN);
+  writeInstance(drawnUnit(unit, fixtureType('T', { collisionRadius, traitRanges: FULL_TRAIT_RANGES }), colourOf), matrices, data, tilts, 1);
   const m = [...matrices.subarray(INSTANCE_MATRIX_STRIDE)];
   /** A local point (x, y, z) through the matrix. */
   const apply = (x: number, y: number, z: number) => [0, 1, 2].map((c) => x * m[c]! + y * m[4 + c]! + z * m[8 + c]! + m[12 + c]!);
-  return { m, apply, data: [...data.subarray(INSTANCE_DATA_STRIDE)], untouched: [...matrices.subarray(0, INSTANCE_MATRIX_STRIDE), ...data.subarray(0, INSTANCE_DATA_STRIDE)] };
+  return { m, apply, data: [...data.subarray(INSTANCE_DATA_STRIDE)], untouched: [...matrices.subarray(0, INSTANCE_MATRIX_STRIDE), ...data.subarray(0, INSTANCE_DATA_STRIDE), ...tilts.subarray(0, INSTANCE_TILT_STRIDE)] };
 }
 
 describe('per-instance data of a drawn unit', () => {

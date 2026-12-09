@@ -1,7 +1,7 @@
 import { type AbstractMesh, Color3, Engine, Matrix, type Mesh, MeshBuilder, type Scene, Vector3 } from '@babylonjs/core';
 import { afterEach, describe, expect, test } from 'vitest';
 import { type CameraState, groundAxes } from '../../src/renderer/camera';
-import { type Rgb, rgbOf } from '../../src/renderer/factionColour';
+import { type Rgb, factionColours, rgbOf } from '../../src/renderer/factionColour';
 import { VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene';
 import { FOG_FADE_MS } from '../../src/renderer/fog';
 import { TERRAIN_CHUNK } from '../../src/renderer/terrain';
@@ -9,7 +9,12 @@ import { createTerrain } from '../../src/renderer/terrainMesh';
 import type { DrawnUnit } from '../../src/renderer/drawnUnit';
 import { createUnitLayer } from '../../src/renderer/units';
 import { Motion, type UnitTypeVisual, type UnitTypeVisualRegistry } from '../../src/renderer/unitVisual';
+import { createViewIntake } from '../../src/renderer/viewIntake';
+import { position } from '../../src/sim/coords';
+import { TICK_MS } from '../../src/sim/match';
+import { HEADING_STEPS } from '../../src/sim/unit';
 import type { UnitTypeRegistry } from '../../src/sim/unitType';
+import type { ObservableUnit } from '../../src/sim/view';
 import { fixtureType } from '../fixtures/registry';
 import { FixtureShape, fixtureVisuals, shapeTypes } from '../fixtures/visuals';
 import { rendererViewOf } from '../fixtures/rendererView';
@@ -135,6 +140,8 @@ const unitAt = (typeId: string, x: number, z: number, fields: Partial<DrawnUnit>
   scale: 0.45,
   colour: RED,
   fill: 0.5,
+  tiltX: 0,
+  tiltZ: 0,
   ...fields,
 });
 
@@ -152,9 +159,8 @@ const allPixels = () => Array.from({ length: W * H }, (_, k) => k);
 /** Pixel indices where two renders differ. */
 const differing = (a: Uint8Array, b: Uint8Array) => allPixels().filter((k) => !same(pixelAt(a, k), pixelAt(b, k)));
 
-/** The front surface along the screen column through `unit`'s axis: each row the unit covers, with its relative height there. */
-function frontColumn(s: Stage, unit: DrawnUnit) {
-  const sx = Math.floor(s.project(unit.x, 0, unit.z).x);
+/** The front surface along screen column `sx` (default: through `unit`'s axis): each row the unit covers, with its relative height there. */
+function frontColumn(s: Stage, unit: DrawnUnit, sx = Math.floor(s.project(unit.x, 0, unit.z).x)) {
   const rows: { sy: number; h: number }[] = [];
   for (let sy = 0; sy < H; sy++) {
     const h = s.relativeHeightAt(unit, sx, sy);
@@ -350,6 +356,38 @@ describe('unit fill rendering in Chromium', () => {
   test('Renderer startup throws when a UnitType has no UnitTypeVisual, or a visual is keyed by another id', () => {
     expect(() => stage({ unitTypes: { ...shapeTypes(), Lost: fixtureType('Lost') } })).toThrow(/visuals\.Lost: expected a UnitTypeVisual for UnitType "Lost"/);
     expect(() => stage({ visuals: { ...fixtureVisuals, Other: fixtureVisuals[FixtureShape.Cube]! } })).toThrow(/visuals\.Other\.id/);
+  });
+
+  test('T39.8 while a unit speeds up, its fill line is higher on its rear side than on its front side', async () => {
+    const s = stage({ shadows: false, camera: { cellsVisible: 1.6 } });
+    // A ball, the same at every Heading, setting off toward screen-right: its rear is on screen-left.
+    const { right } = groundAxes(0);
+    const heading = Math.round((Math.atan2(right.z, right.x) * HEADING_STEPS) / (2 * Math.PI) + HEADING_STEPS) % HEADING_STEPS;
+    const intake = createViewIntake(shapeTypes(), fixtureVisuals, factionColours([{ id: 1, player: 'human', colour: '#e0352b' }]));
+    /** Tick k's view: 40·k sub-units faster each Tick. */
+    const ball = (k: number): ObservableUnit => {
+      const d = 20 * k * (k + 1);
+      return { id: 1, typeId: FixtureShape.Ball, factionId: 1, position: position(Math.round(d * right.x), Math.round(d * right.z)), heading, speed: 40 * k, health: 50, maxHealth: 100 };
+    };
+    let drawn: DrawnUnit | undefined;
+    for (let now = 0; now <= 3.5 * TICK_MS; now += 16) {
+      const k = Math.floor(now / TICK_MS);
+      if (k > Math.floor((now - 16) / TICK_MS)) intake.receive([ball(k)], k * TICK_MS);
+      drawn = intake.drawnAt(now)[0];
+    }
+    // Drawn mid-screen.
+    const speedingUp = { ...drawn!, x: 3.5, z: 3.5 };
+    /** Relative height of the drawn fill line on the front surface, `side` radii toward screen-right of the unit's axis. */
+    const lineAt = async (unit: DrawnUnit, side: number) => {
+      const atFill = await s.shot([unit]);
+      const full = await s.shot([{ ...unit, fill: 1 }]);
+      const sx = Math.floor(s.project(unit.x + side * unit.scale * right.x, 0, unit.z + side * unit.scale * right.z).x);
+      const { rows } = frontColumn(s, unit, sx);
+      return Math.min(...rows.filter(({ sy }) => !same(atFill.px(sx, sy), full.px(sx, sy))).map((r) => r.h));
+    };
+    const atRest = { ...speedingUp, tiltX: 0, tiltZ: 0 };
+    expect(Math.abs((await lineAt(atRest, -0.5)) - (await lineAt(atRest, 0.5))), 'level at rest').toBeLessThan(0.02);
+    expect((await lineAt(speedingUp, -0.5)) - (await lineAt(speedingUp, 0.5)), 'rear above front').toBeGreaterThan(0.05);
   });
 
   test('T41.7 a unit placed at Y = −0.5 next to a void edge draws no pixels', async () => {
