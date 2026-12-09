@@ -6,6 +6,7 @@ import { VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene'
 import { FOG_FADE_MS } from '../../src/renderer/fog';
 import { TERRAIN_CHUNK } from '../../src/renderer/terrain';
 import { createTerrain } from '../../src/renderer/terrainMesh';
+import { CORPSE_GREYED } from '../../src/renderer/corpse';
 import type { DrawnUnit } from '../../src/renderer/drawnUnit';
 import { createUnitLayer } from '../../src/renderer/units';
 import { Motion, type UnitTypeVisual, type UnitTypeVisualRegistry } from '../../src/renderer/unitVisual';
@@ -142,6 +143,7 @@ const unitAt = (typeId: string, x: number, z: number, fields: Partial<DrawnUnit>
   fill: 0.5,
   tiltX: 0,
   tiltZ: 0,
+  sink: 0,
   ...fields,
 });
 
@@ -372,7 +374,7 @@ describe('unit fill rendering in Chromium', () => {
     let drawn: DrawnUnit | undefined;
     for (let now = 0; now <= 3.5 * TICK_MS; now += 16) {
       const k = Math.floor(now / TICK_MS);
-      if (k > Math.floor((now - 16) / TICK_MS)) intake.receive([ball(k)], k * TICK_MS);
+      if (k > Math.floor((now - 16) / TICK_MS)) intake.receive({ units: [ball(k)], deaths: [] }, k * TICK_MS);
       drawn = intake.drawnAt(now)[0];
     }
     // Drawn mid-screen.
@@ -416,6 +418,41 @@ describe('unit fill rendering in Chromium', () => {
           expect(hued(p, RED), `fill ${fill}: (${u}, ${v}) is ${p}`).toBe(true);
         }
       }
+    }
+  });
+
+  test('CORPSE_GREYED through its sink a Corpse has greyed out to the lit floor: over a visible, unshadowed floor its shell no longer shows', async () => {
+    for (const shape of SHAPES) {
+      const s = stage({ shadows: false });
+      const empty = (await s.shot([])).pixels;
+      const corpse = async (sink: number) => (await s.shot([unitAt(shape, 3.5, 3.5, { fill: 0, sink })])).pixels;
+      /** Pixels that differ from the empty floor by more than rounding. */
+      const shows = (pixels: Uint8Array) => allPixels().filter((k) => pixelAt(pixels, k).some((c, j) => Math.abs(c - pixelAt(empty, k)[j]!) > 1));
+      expect(shows(await corpse(0)).length, shape).toBeGreaterThan(1000);
+      expect(shows(await corpse(CORPSE_GREYED)), shape).toEqual([]);
+    }
+  });
+
+  test('a sinking Corpse fades out, its shell and its shadow: half way its shadow is fainter, and at the end it draws nothing', async () => {
+    for (const shape of SHAPES) {
+      const s = stage();
+      const empty = (await s.shot([])).pixels;
+      // Held on the floor, to see the fade apart from the sink.
+      const corpse = (sink: number) => s.shot([unitAt(shape, 3.5, 3.5, { fill: 0, sink })]);
+      // As T27.7: off the unit itself (all faction colour at fill 1), its only change is its shadow.
+      const full = (await s.shot([unitAt(shape, 3.5, 3.5, { fill: 1 })])).pixels;
+      const off = allPixels().filter((k) => !hued(pixelAt(full, k), RED));
+      /** How much the shadow darkens the floor, summed. */
+      const darkening = (pixels: Uint8Array) => off.reduce((sum, k) => sum + Math.max(0, luminance(pixelAt(empty, k)) - luminance(pixelAt(pixels, k))), 0);
+      const whole = darkening((await corpse(0)).pixels);
+      const half = darkening((await corpse(0.5)).pixels);
+      expect(whole, shape).toBeGreaterThan(500);
+      expect(half / whole, shape).toBeGreaterThan(0.2);
+      expect(half / whole, shape).toBeLessThan(0.8);
+      expect(differing(empty, (await corpse(1)).pixels), shape).toEqual([]);
+      // Also over remembered floor, which is darker than the lit floor the shell greys to.
+      const dim = stage({ terrain: Array(7).fill(':::::::') });
+      expect(differing((await dim.shot([])).pixels, (await dim.shot([unitAt(shape, 3.5, 3.5, { fill: 0, sink: 1 })])).pixels), `${shape} over remembered floor`).toEqual([]);
     }
   });
 });

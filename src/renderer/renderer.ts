@@ -65,7 +65,7 @@ export function startRenderer(canvas: HTMLCanvasElement, view: FactionView | Obs
   const receive = (drawn: RendererView) => {
     const now = performance.now();
     terrain.receive(drawn, now);
-    intake.receive(drawn.units, now);
+    intake.receive(drawn, now);
     flagIntake.receive(drawn, now);
   };
   receive(first);

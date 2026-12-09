@@ -9,7 +9,7 @@ export interface DrawnUnit {
   readonly id: UnitId;
   readonly typeId: string;
   readonly x: number;
-  /** Height of the mesh base above the floor: the Hop's ([39]), 0 at rest (a sinking Corpse moves it later). */
+  /** Height of the mesh base above the floor: the Hop's ([39]), 0 at rest, below 0 for a sinking Corpse ([40]). */
   readonly y: number;
   readonly z: number;
   /** A binary angle, as Heading ([13], ADR 0006). */
@@ -25,6 +25,8 @@ export interface DrawnUnit {
    */
   readonly tiltX: number;
   readonly tiltZ: number;
+  /** How far through its sink a Corpse is, in [0, 1] ([40]): its shell greys out to the lit floor and fades, its shadow with it. 0 for a living unit. */
+  readonly sink: number;
 }
 
 /** Floats per instance in the thin-instance matrix buffer. */
@@ -33,6 +35,8 @@ export const INSTANCE_MATRIX_STRIDE = 16;
 export const INSTANCE_DATA_STRIDE = 4;
 /** Floats per instance in the `unitTilt` buffer: the Slosh, (tiltX, tiltZ). */
 export const INSTANCE_TILT_STRIDE = 2;
+/** Floats per instance in the `unitSink` buffer: a Corpse's sink. */
+export const INSTANCE_SINK_STRIDE = 1;
 
 /** A view unit at rest, as drawn. Its colour comes from its current `factionId` through the table ([24]). */
 export function drawnUnit(unit: ObservableUnit, type: UnitType, colourOf: FactionColours): DrawnUnit {
@@ -48,6 +52,7 @@ export function drawnUnit(unit: ObservableUnit, type: UnitType, colourOf: Factio
     fill: unit.health / unit.maxHealth,
     tiltX: 0,
     tiltZ: 0,
+    sink: 0,
   };
 }
 
@@ -56,7 +61,7 @@ export function drawnUnit(unit: ObservableUnit, type: UnitType, colourOf: Factio
  * vectors, translation last): scale, then a turn about Y that takes the mesh front (+X) toward +Z as
  * Heading grows, then the move to the unit's place.
  */
-export function writeInstance(unit: DrawnUnit, matrices: Float32Array, data: Float32Array, tilts: Float32Array, k: number): void {
+export function writeInstance(unit: DrawnUnit, matrices: Float32Array, data: Float32Array, tilts: Float32Array, sinks: Float32Array, k: number): void {
   const angle = (unit.heading * 2 * Math.PI) / HEADING_STEPS;
   const c = Math.cos(angle) * unit.scale;
   const s = Math.sin(angle) * unit.scale;
@@ -68,4 +73,5 @@ export function writeInstance(unit: DrawnUnit, matrices: Float32Array, data: Flo
   ], k * INSTANCE_MATRIX_STRIDE);
   data.set([...unit.colour, unit.fill], k * INSTANCE_DATA_STRIDE);
   tilts.set([unit.tiltX, unit.tiltZ], k * INSTANCE_TILT_STRIDE);
+  sinks[k * INSTANCE_SINK_STRIDE] = unit.sink;
 }

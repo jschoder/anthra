@@ -1,8 +1,11 @@
-import { type ArcRotateCamera, Axis, type Mesh, MultiMaterial, type Scene, ShaderMaterial, SubMesh, Vector3, VertexBuffer } from '@babylonjs/core';
+import { type ArcRotateCamera, Axis, type Mesh, MultiMaterial, type Scene, ShaderMaterial, ShadowDepthWrapper, SubMesh, Vector3, VertexBuffer } from '@babylonjs/core';
 import type { UnitTypeRegistry } from '../sim/unitType';
 import { type Rgb, rgbOf } from './factionColour';
+import { CORPSE_GREYED } from './corpse';
+import { litFromAbove } from './scene';
 import { keyLightDirection } from './sun';
-import { type DrawnUnit, INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_TILT_STRIDE, writeInstance } from './drawnUnit';
+import { FLOOR_COLOUR } from './terrainMesh';
+import { type DrawnUnit, INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_SINK_STRIDE, INSTANCE_TILT_STRIDE, writeInstance } from './drawnUnit';
 import type { UnitTypeVisual, UnitTypeVisualRegistry } from './unitVisual';
 
 // The unit look chosen in the tea-light-fill prototype ([27]).
@@ -19,6 +22,8 @@ const SIDE_BLEND = 0.5;
 const UNLIT_BRIGHTNESS = 0.62;
 /** Width of the smoothed fill edge, in pixels. */
 const EDGE_WIDTH_PX = 1.5;
+/** What a sinking Corpse's shell greys out to ([40]): the floor as drawn visible and unshadowed. */
+const LIT_FLOOR = litFromAbove(FLOOR_COLOUR);
 
 /**
  * Float32 rounding of a vertex on the circle itself. A shape built exactly on the radius-1 circle
@@ -36,6 +41,7 @@ attribute vec3 position;
 attribute vec3 normal;
 attribute vec4 unitData;
 attribute vec2 unitTilt;
+attribute float unitSink;
 #include<instancesDeclaration>
 uniform mat4 viewProjection;
 uniform float meshHeight;
@@ -45,6 +51,7 @@ varying vec3 vNormalW;
 varying vec4 vUnit;
 varying vec2 vTilt;
 varying vec3 vSurfaceW;
+varying float vSink;
 void main(void) {
 #include<instancesVertex>
   vec4 worldPosition = finalWorld * vec4(position, 1.0);
@@ -53,6 +60,7 @@ void main(void) {
   vNormalW = normalize(mat3(finalWorld) * normal);
   vUnit = unitData;
   vTilt = unitTilt;
+  vSink = unitSink;
   // The fill surface's normal: that of the plane y / meshHeight = fill + dot(tilt, xz), the Slosh
   vSurfaceW = normalize(mat3(finalWorld) * vec3(-meshHeight * unitTilt.x, 1.0, -meshHeight * unitTilt.y));
   gl_Position = viewProjection * worldPosition;
@@ -71,7 +79,12 @@ varying vec3 vNormalW;
 varying vec4 vUnit;
 varying vec2 vTilt;
 varying vec3 vSurfaceW;
+varying float vSink;
+#ifdef SM_FLOAT
+#include<bayerDitherFunctions>
+#endif
 const vec3 EMPTY = ${glslRgb(rgbOf(EMPTY_COLOUR))} * ${glsl(EMPTY_BRIGHTNESS)};
+const vec3 LIT_FLOOR = ${glslRgb([LIT_FLOOR.r, LIT_FLOOR.g, LIT_FLOOR.b])};
 const float EMPTY_OPACITY = ${glsl(EMPTY_OPACITY)};
 const float EDGE_WIDTH_PX = ${glsl(EDGE_WIDTH_PX)};
 
@@ -84,6 +97,12 @@ vec3 shade(vec3 n, vec3 base) {
 }
 
 void main(void) {
+#ifdef SM_FLOAT
+  // The sun's shadow map, through the ShadowDepthWrapper: the full silhouette at every fill. A sinking
+  // Corpse's fades out with its shell, dithered as Babylon's soft transparent shadows are
+  if (bayerDither8(floor(mod(gl_FragCoord.xy, 8.0))) / 64.0 >= 1.0 - vSink) discard;
+#define SHADOWDEPTH_FRAGMENT
+#endif
   // Height measured from the tilted fill plane (the Slosh), so that the fill line is where h = fill
   float h = vLocal.y / meshHeight - dot(vTilt, vLocal.xz);
   vec3 surface = normalize(vSurfaceW);
@@ -103,8 +122,10 @@ void main(void) {
   // The empty part only, blended. Just above the fill line its inner faces fade from the
   // fill-surface colour into the shell (the smoothed back edge)
   if (filled) discard;
-  vec3 c = shade(back ? -n : n, EMPTY);
-  float alpha = EMPTY_OPACITY;
+  // A sinking Corpse's shell greys out to the lit floor, never darker, and fades out ([40])
+  float grey = min(1.0, vSink / ${glsl(CORPSE_GREYED)});
+  vec3 c = max(shade(back ? -n : n, mix(EMPTY, LIT_FLOOR * ${glsl(EMPTY_BRIGHTNESS)}, grey)), LIT_FLOOR * grey);
+  float alpha = EMPTY_OPACITY * (1.0 - vSink);
   float shell = back && fill > 0.0 ? smoothstep(fill, edgeTop, h) : 1.0;
   // Only inside the fade, so that the faction colour never reaches the rest of the shell, not even by rounding
   if (shell < 1.0) {
@@ -163,7 +184,7 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
       m.setVector3('keyLightW', key);
     }
   });
-  const buffers = new Map([...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0), tilts: new Float32Array(0) }]));
+  const buffers = new Map([...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0), tilts: new Float32Array(0), sinks: new Float32Array(0) }]));
   return {
     groups,
     casters: [...groups.values()].map((g) => g.mesh),
@@ -185,15 +206,18 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
           b.matrices = new Float32Array(b.capacity * INSTANCE_MATRIX_STRIDE);
           b.data = new Float32Array(b.capacity * INSTANCE_DATA_STRIDE);
           b.tilts = new Float32Array(b.capacity * INSTANCE_TILT_STRIDE);
+          b.sinks = new Float32Array(b.capacity * INSTANCE_SINK_STRIDE);
           mesh.thinInstanceSetBuffer('matrix', b.matrices, INSTANCE_MATRIX_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitData', b.data, INSTANCE_DATA_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitTilt', b.tilts, INSTANCE_TILT_STRIDE, false);
+          mesh.thinInstanceSetBuffer('unitSink', b.sinks, INSTANCE_SINK_STRIDE, false);
         }
-        list.forEach((unit, k) => writeInstance(unit, b.matrices, b.data, b.tilts, k));
+        list.forEach((unit, k) => writeInstance(unit, b.matrices, b.data, b.tilts, b.sinks, k));
         mesh.thinInstanceCount = list.length;
         mesh.thinInstanceBufferUpdated('matrix');
         mesh.thinInstanceBufferUpdated('unitData');
         mesh.thinInstanceBufferUpdated('unitTilt');
+        mesh.thinInstanceBufferUpdated('unitSink');
       }
     },
   };
@@ -238,7 +262,7 @@ function unitMaterial(scene: Scene, name: string, meshHeight: number, seeThrough
     scene,
     { vertexSource: VERTEX, fragmentSource: FRAGMENT },
     {
-      attributes: ['position', 'normal', 'unitData', 'unitTilt'],
+      attributes: ['position', 'normal', 'unitData', 'unitTilt', 'unitSink'],
       uniforms: ['world', 'viewProjection', 'meshHeight', 'keyLightW', 'viewDirW', 'screenRightW'],
       defines: seeThrough ? ['SEE_THROUGH'] : [],
       needAlphaBlending: seeThrough,
@@ -247,8 +271,11 @@ function unitMaterial(scene: Scene, name: string, meshHeight: number, seeThrough
   material.setFloat('meshHeight', meshHeight);
   // The solid group's inner faces are the fill surface, and the see-through shell shows both sides.
   material.backFaceCulling = false;
+  // The solid group casts the shadow with this material's own shader, so that a Corpse's can fade.
+  if (!seeThrough) material.shadowDepthWrapper = new ShadowDepthWrapper(material, scene, { remappedVariables: ['worldPos', 'worldPosition'] });
   if (seeThrough) {
-    // No depth write and no sorting: every shell has the same colour and opacity, so order doesn't matter.
+    // No depth write and no sorting: every living unit's shell has the same colour and opacity, so order
+    // doesn't matter. A fading Corpse's differs: where it overlaps another shell, the order shows a little.
     material.disableDepthWrite = true;
     material.separateCullingPass = true;
   }

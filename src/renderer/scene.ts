@@ -106,6 +106,12 @@ export function createScene(engine: AbstractEngine): RenderScene {
   return { scene, camera, shadows };
 }
 
+/** `colour` as a face turned straight up shows it in full light: lit by the sky and the sun, unshadowed and unfogged. */
+export function litFromAbove(colour: Color3): Color3 {
+  const sun = SUN_INTENSITY * -sunDirection(0).y;
+  return colour.multiply(Color3.FromHexString(LIGHT_COLOUR).scale(HEMI_INTENSITY).add(new Color3(sun, sun, sun)));
+}
+
 /** Whether `mesh`'s world bounding box reaches over `rect`. */
 function isOver(mesh: AbstractMesh, rect: GroundRect): boolean {
   const { minimumWorld: min, maximumWorld: max } = mesh.getBoundingInfo().boundingBox;

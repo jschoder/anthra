@@ -37,14 +37,14 @@ describe('Renderer view', () => {
     };
     const visuals = { Scout: { id: 'Scout', motion: Motion.Hop, createMesh: noMesh }, Tank: { id: 'Tank', motion: Motion.Roll, createMesh: noMesh } };
     const intake = createViewIntake(unitTypes, visuals, colourOf);
-    intake.receive(view.units, 0);
+    intake.receive(view, 0);
     const drawn = intake.drawnAt(0);
     expect(drawn).toHaveLength(2);
     // Full health under faction 2's Tech: 300 of 300, where the baseline max health would be 100.
-    expect(drawn.find((u) => u.typeId === 'Tank')).toEqual({ id: 2, typeId: 'Tank', x: 1.5, y: 0, z: 2.5, heading: 1024, scale: 0.4, colour: colourOf(2), fill: 1, tiltX: 0, tiltZ: 0 });
+    expect(drawn.find((u) => u.typeId === 'Tank')).toEqual({ id: 2, typeId: 'Tank', x: 1.5, y: 0, z: 2.5, heading: 1024, scale: 0.4, colour: colourOf(2), fill: 1, tiltX: 0, tiltZ: 0, sink: 0 });
   });
 
-  test("a Faction view's terrain is its Terrain memory and Visible set, and its units are its own and the others it sees", () => {
+  test("a Faction view's terrain is its Terrain memory and Visible set, its units are its own and the others it sees, and its deaths are its own", () => {
     const json = levelJson(['.....'], 2, [
       { typeId: 'Scout', factionId: 1, position: { x: 500, z: 500 } },
       { typeId: 'Tank', factionId: 2, position: { x: 500, z: 2500 } },
@@ -57,9 +57,10 @@ describe('Renderer view', () => {
     expect(view.visible).toBe(factionView.visible);
     expect(view.units).toEqual([...factionView.ownUnits, ...factionView.visibleOthers]);
     expect(view.units.map((u) => u.id)).toEqual([1, 2]); // the far Tank is out of sight
+    expect(view.deaths).toBe(factionView.deaths);
   });
 
-  test('the Observer view draws as a view that has explored and sees every cell, with every unit', () => {
+  test('the Observer view draws as a view that has explored and sees every cell, with every unit and every death', () => {
     const json = levelJson(['.#', '..', '#.'], 1, [{ typeId: 'Tank', factionId: 1, position: { x: 1500, z: 500 } }]);
     const observerView = createMatch(unitTypes, loadLevel(json), human(1), 7).observerView();
     const view = rendererView(observerView);
@@ -68,5 +69,6 @@ describe('Renderer view', () => {
     expect([...view.memory.explored]).toEqual([1, 1, 1, 1, 1, 1]);
     expect([...view.visible]).toEqual([1, 1, 1, 1, 1, 1]);
     expect(view.units).toBe(observerView.units);
+    expect(view.deaths).toBe(observerView.deaths);
   });
 });

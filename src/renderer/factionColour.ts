@@ -8,6 +8,9 @@ export const NEUTRAL_COLOUR = '#f3f2ef';
 
 const NEUTRAL: FactionId = 0;
 
+/** On Conversion a unit's colour blends from its old Faction colour to its new one over this, in wall-clock ms ([24]). Tuning. */
+export const CONVERSION_TWEEN_MS = 500;
+
 /** A faction's colour, by FactionId. */
 export type FactionColours = (factionId: FactionId) => Rgb;
 

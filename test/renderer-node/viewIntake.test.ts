@@ -1,7 +1,8 @@
 import { fc, test } from '@fast-check/vitest';
 import { describe, expect } from 'vitest';
 import type { DrawnUnit } from '../../src/renderer/drawnUnit';
-import { factionColours } from '../../src/renderer/factionColour';
+import { CONVERSION_TWEEN_MS, type Rgb, factionColours } from '../../src/renderer/factionColour';
+import { CORPSE_DRAIN_MS, CORPSE_MS, CORPSE_SINK_MS, CORPSE_WAIT_MS } from '../../src/renderer/corpse';
 import { HOP_FINISH_RATE, HOP_K, HOP_MAX, HOP_MIN, HOP_STRIDE } from '../../src/renderer/motion';
 import { Motion, type UnitTypeVisual } from '../../src/renderer/unitVisual';
 import { type ViewIntake, createViewIntake } from '../../src/renderer/viewIntake';
@@ -36,6 +37,9 @@ const viewUnit = (fields: Partial<ViewUnit> = {}): ViewUnit => ({
   ...fields,
 });
 
+/** A view showing `units`, with `deaths`. */
+const seen = (units: readonly ViewUnit[], deaths: readonly ViewUnit[] = []) => ({ units, deaths });
+
 /** A UnitTypeVisual with no mesh: Node never builds one. */
 const visual = (id: string, motion: Motion): UnitTypeVisual => ({
   id,
@@ -59,18 +63,18 @@ const poses = (i: ViewIntake, now: number) => i.drawnAt(now).map(({ x, z, headin
 describe('view intake', () => {
   test('a unit appearing in a view is drawn at its current state for the whole Tick', () => {
     const i = intake();
-    i.receive([viewUnit({ position: position(1500, 2250), heading: 300, health: 30, factionId: 2 })], 1000);
+    i.receive(seen([viewUnit({ position: position(1500, 2250), heading: 300, health: 30, factionId: 2 })]), 1000);
     for (const now of [1000, 1000 + TICK_MS / 2, 1000 + TICK_MS]) {
       expect(i.drawnAt(now)).toEqual([
-        { id: 1, typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25, tiltX: 0, tiltZ: 0 },
+        { id: 1, typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25, tiltX: 0, tiltZ: 0, sink: 0 },
       ]);
     }
   });
 
   test('the drawn Position moves from the earlier view to the later one in step with wall-clock time within the Tick', () => {
     const i = intake();
-    i.receive([viewUnit({ position: position(0, 2000) })], 500);
-    i.receive([viewUnit({ position: position(1000, 1600) })], 600);
+    i.receive(seen([viewUnit({ position: position(0, 2000) })]), 500);
+    i.receive(seen([viewUnit({ position: position(1000, 1600) })]), 600);
     expect(poses(i, 600)).toEqual([{ x: 0, z: 2, heading: 0 }]);
     expect(poses(i, 625)).toEqual([{ x: 0.25, z: 1.9, heading: 0 }]);
     expect(poses(i, 650)).toEqual([{ x: 0.5, z: 1.8, heading: 0 }]);
@@ -79,8 +83,8 @@ describe('view intake', () => {
 
   test('when the next view is late, the unit holds on the newest view: no extrapolation', () => {
     const i = intake();
-    i.receive([viewUnit({ position: position(0, 0), heading: 0 })], 0);
-    i.receive([viewUnit({ position: position(1000, 0), heading: 100 })], TICK_MS);
+    i.receive(seen([viewUnit({ position: position(0, 0), heading: 0 })]), 0);
+    i.receive(seen([viewUnit({ position: position(1000, 0), heading: 100 })]), TICK_MS);
     for (const late of [1.01, 1.5, 3]) {
       expect(poses(i, TICK_MS + late * TICK_MS)).toEqual([{ x: 1, z: 0, heading: 100 }]);
     }
@@ -89,8 +93,8 @@ describe('view intake', () => {
   test('Heading turns the short way around the 4096-step circle, across 0 in either direction', () => {
     const drawnHeading = (from: number, to: number, t: number) => {
       const i = intake();
-      i.receive([viewUnit({ heading: from })], 0);
-      i.receive([viewUnit({ heading: to })], TICK_MS);
+      i.receive(seen([viewUnit({ heading: from })]), 0);
+      i.receive(seen([viewUnit({ heading: to })]), TICK_MS);
       return poses(i, TICK_MS + t * TICK_MS)[0]!.heading;
     };
     expect(drawnHeading(4000, 100, 0.5)).toBe(2);
@@ -105,8 +109,8 @@ describe('view intake', () => {
 
   test('a drawn Heading stays in [0, HEADING_STEPS) even a hair into a turn back across 0', () => {
     const i = intake();
-    i.receive([viewUnit({ heading: 0 })], -TICK_MS);
-    i.receive([viewUnit({ heading: HEADING_STEPS - 1 })], 0);
+    i.receive(seen([viewUnit({ heading: 0 })]), -TICK_MS);
+    i.receive(seen([viewUnit({ heading: HEADING_STEPS - 1 })]), 0);
     for (const now of [1e-13, Number.MIN_VALUE]) {
       const { heading } = poses(i, now)[0]!;
       expect(heading, `at ${now}`).toBeGreaterThanOrEqual(0);
@@ -117,11 +121,11 @@ describe('view intake', () => {
   test("a vanished unit isn't drawn, and its Renderer state is dropped: when it comes back, it is drawn at its new state", () => {
     const i = intake();
     const stays = viewUnit({ id: 1, position: position(0, 0) });
-    i.receive([stays, viewUnit({ id: 2, position: position(5000, 5000), heading: 1000 })], 0);
-    i.receive([stays], TICK_MS);
+    i.receive(seen([stays, viewUnit({ id: 2, position: position(5000, 5000), heading: 1000 })]), 0);
+    i.receive(seen([stays]), TICK_MS);
     expect(poses(i, TICK_MS)).toEqual([{ x: 0, z: 0, heading: 0 }]);
     const back = viewUnit({ id: 2, position: position(3000, 1000), heading: 2000 });
-    i.receive([stays, back], 2 * TICK_MS);
+    i.receive(seen([stays, back]), 2 * TICK_MS);
     for (const now of [2 * TICK_MS, 2.5 * TICK_MS]) {
       expect(poses(i, now)).toEqual([
         { x: 0, z: 0, heading: 0 },
@@ -136,8 +140,8 @@ describe('view intake', () => {
     'drawn Position and Heading equal the earlier view at the start of a Tick and the later view at its end, and never leave the segment between them',
     (x0, z0, h0, x1, z1, h1, arrival, elapsedUs) => {
       const i = intake();
-      i.receive([viewUnit({ position: position(x0, z0), heading: h0 })], arrival - TICK_MS);
-      i.receive([viewUnit({ position: position(x1, z1), heading: h1 })], arrival);
+      i.receive(seen([viewUnit({ position: position(x0, z0), heading: h0 })]), arrival - TICK_MS);
+      i.receive(seen([viewUnit({ position: position(x1, z1), heading: h1 })]), arrival);
       expect(poses(i, arrival)).toEqual([{ x: x0 / 1000, z: z0 / 1000, heading: h0 }]);
       expect(poses(i, arrival + TICK_MS)).toEqual([{ x: x1 / 1000, z: z1 / 1000, heading: h1 }]);
       const { x, z, heading: h } = poses(i, arrival + elapsedUs / 1000)[0]!;
@@ -153,6 +157,57 @@ describe('view intake', () => {
       expect(arc(h0, h) + arc(h, h1)).toBeCloseTo(arc(h0, h1), 9);
     },
   );
+});
+
+describe('Conversion blend', () => {
+  /** Whether each component of `c` lies strictly between those of `a` and `b`. */
+  const between = (c: Rgb, a: Rgb, b: Rgb) => c.every((x, k) => x > Math.min(a[k]!, b[k]!) && x < Math.max(a[k]!, b[k]!));
+  const colourOfUnit = (i: ViewIntake, now: number, id: number) => i.drawnAt(now).find((u) => u.id === id)!.colour;
+
+  test('T24.6 on Conversion the colour tweens over CONVERSION_TWEEN_MS of wall-clock time, per instance', () => {
+    const i = intake();
+    const both = (factionId: number) => [viewUnit({ id: 1, factionId }), viewUnit({ id: 2, factionId: 1 })];
+    i.receive(seen(both(1)), 0);
+    i.receive(seen(both(2)), TICK_MS);
+    // Views keep coming during the tween: a factionId already seen doesn't restart it.
+    let last = colourOf(1);
+    for (let now = TICK_MS; now <= TICK_MS + 2 * CONVERSION_TWEEN_MS; now += 10) {
+      if (now % TICK_MS === 0 && now > TICK_MS) i.receive(seen(both(2)), now);
+      const shown = colourOfUnit(i, now, 1);
+      const s = (now - TICK_MS) / CONVERSION_TWEEN_MS;
+      if (s === 0) expect(shown, 'as it converts').toEqual(colourOf(1));
+      else if (s < 1) expect(between(shown, colourOf(1), colourOf(2)), `${s} of the tween`).toBe(true);
+      else expect(shown, `${s} of the tween`).toEqual(colourOf(2));
+      // Never back toward the old colour.
+      shown.forEach((x, k) => expect(Math.abs(colourOf(2)[k]! - x)).toBeLessThanOrEqual(Math.abs(colourOf(2)[k]! - last[k]!)));
+      last = shown;
+      expect(colourOfUnit(i, now, 2), 'the other instance').toEqual(colourOf(1));
+    }
+  });
+
+  test('T24.7 a second Conversion mid-tween restarts the tween from the colour currently shown', () => {
+    const i = intake();
+    i.receive(seen([viewUnit({ factionId: 1 })]), 0);
+    i.receive(seen([viewUnit({ factionId: 2 })]), TICK_MS);
+    const again = TICK_MS + CONVERSION_TWEEN_MS / 2;
+    const shown = colourOfUnit(i, again, 1);
+    expect(between(shown, colourOf(1), colourOf(2)), 'mid-tween').toBe(true);
+    i.receive(seen([viewUnit({ factionId: 0 })]), again);
+    expect(colourOfUnit(i, again, 1), 'no jump').toEqual(shown);
+    for (const s of [0.25, 0.5, 0.75]) expect(between(colourOfUnit(i, again + s * CONVERSION_TWEEN_MS, 1), shown, colourOf(0)), `${s} of the new tween`).toBe(true);
+    expect(colourOfUnit(i, again + CONVERSION_TWEEN_MS, 1)).toEqual(colourOf(0));
+  });
+
+  test('T24.8 a newly spawned unit, or one coming out of fog, shows its current colour with no tween', () => {
+    const i = intake();
+    i.receive(seen([viewUnit({ id: 1, factionId: 1 })]), 0);
+    i.receive(seen([]), TICK_MS);
+    // Unit 1 converted in fog, unit 2 is new.
+    i.receive(seen([viewUnit({ id: 1, factionId: 2 }), viewUnit({ id: 2, factionId: 0 })]), 2 * TICK_MS);
+    for (const now of [2 * TICK_MS, 2 * TICK_MS + CONVERSION_TWEEN_MS / 2, 2 * TICK_MS + CONVERSION_TWEEN_MS]) {
+      expect(i.drawnAt(now).map((u) => u.colour), `at ${now}`).toEqual([colourOf(2), colourOf(0)]);
+    }
+  });
 });
 
 /** Weights that put `HOP_K / weight` above HOP_MAX, inside the clamp, and below HOP_MIN. */
@@ -190,9 +245,9 @@ describe('Hop, Roll and Slosh', () => {
     /** Drawn Y after moving half a stride from rest in one Tick. */
     const halfwayY = (typeId: string) => {
       const i = motionIntake();
-      i.receive([viewUnit({ typeId, position: position(0, 0) })], 0);
+      i.receive(seen([viewUnit({ typeId, position: position(0, 0) })]), 0);
       i.drawnAt(0);
-      i.receive([viewUnit({ typeId, position: position(HALF_STRIDE, 0) })], TICK_MS);
+      i.receive(seen([viewUnit({ typeId, position: position(HALF_STRIDE, 0) })]), TICK_MS);
       return i.drawnAt(2 * TICK_MS)[0]!.y;
     };
     const halfway = HALF_STRIDE / SUB_UNITS;
@@ -207,10 +262,10 @@ describe('Hop, Roll and Slosh', () => {
     const i = motionIntake();
     // A bent path, one leg per Tick, drawn at uneven frames.
     const path = [position(0, 0), position(400, 300), position(400, -500), position(-200, -500)];
-    i.receive([viewUnit({ typeId: 'Mid', position: path[0] })], 0);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: path[0] })]), 0);
     let travelled = 0;
     for (let k = 1; k < path.length; k++) {
-      i.receive([viewUnit({ typeId: 'Mid', position: path[k] })], k * TICK_MS);
+      i.receive(seen([viewUnit({ typeId: 'Mid', position: path[k] })]), k * TICK_MS);
       const leg = Math.hypot(path[k]!.x - path[k - 1]!.x, path[k]!.z - path[k - 1]!.z) / SUB_UNITS;
       for (const f of [0.13, 0.5, 0.71, 1]) {
         expect(i.drawnAt(k * TICK_MS + f * TICK_MS)[0]!.y, `leg ${k} at ${f}`).toBeCloseTo(hopY(h, travelled + f * leg), 12);
@@ -220,11 +275,11 @@ describe('Hop, Roll and Slosh', () => {
     // Two whole hops, then standing still.
     const still = motionIntake();
     const twoHops = Math.round(2 * HOP_STRIDE * SUB_UNITS);
-    still.receive([viewUnit({ typeId: 'Mid', position: position(0, 0) })], 0);
-    still.receive([viewUnit({ typeId: 'Mid', position: position(twoHops, 0) })], TICK_MS);
+    still.receive(seen([viewUnit({ typeId: 'Mid', position: position(0, 0) })]), 0);
+    still.receive(seen([viewUnit({ typeId: 'Mid', position: position(twoHops, 0) })]), TICK_MS);
     expect(still.drawnAt(1.25 * TICK_MS)[0]!.y, "mid-hop").toBeGreaterThan(0);
     for (let k = 2; k < 20; k++) {
-      still.receive([viewUnit({ typeId: 'Mid', position: position(twoHops, 0) })], k * TICK_MS);
+      still.receive(seen([viewUnit({ typeId: 'Mid', position: position(twoHops, 0) })]), k * TICK_MS);
       for (const f of [0, 0.5, 1]) expect(still.drawnAt((k + f) * TICK_MS)[0]!.y, `Tick ${k} at ${f}`).toBeCloseTo(0, 12);
     }
   });
@@ -234,7 +289,7 @@ describe('Hop, Roll and Slosh', () => {
     const drawn: DrawnUnit[] = [];
     for (let now = start; now <= start + ms; now += 16) {
       const tick = Math.floor(now / TICK_MS);
-      if (tick > Math.floor((now - 16) / TICK_MS)) i.receive([unitAt(tick)], tick * TICK_MS);
+      if (tick > Math.floor((now - 16) / TICK_MS)) i.receive(seen([unitAt(tick)]), tick * TICK_MS);
       drawn.push(i.drawnAt(now)[0]!);
     }
     return drawn;
@@ -245,8 +300,8 @@ describe('Hop, Roll and Slosh', () => {
     const i = motionIntake();
     // A quarter of a hop in one Tick, so it stops still rising.
     const stop = position(Math.round((HOP_STRIDE * SUB_UNITS) / 4), 0);
-    i.receive([viewUnit({ typeId: 'Mid', position: position(0, 0) })], 0);
-    i.receive([viewUnit({ typeId: 'Mid', position: stop })], TICK_MS);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: position(0, 0) })]), 0);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: stop })]), TICK_MS);
     const stopped = i.drawnAt(2 * TICK_MS)[0]!.y;
     expect(stopped).toBeGreaterThan(0);
     const ys = [stopped, ...frames(i, () => viewUnit({ typeId: 'Mid', position: stop }), 2 * TICK_MS + 16, 10_000).map((u) => u.y)];
@@ -268,29 +323,29 @@ describe('Hop, Roll and Slosh', () => {
       ['Roller', 0],
     ] as const) {
       const i = motionIntake();
-      i.receive([viewUnit({ typeId: 'Light', position: position(0, 0) })], 0);
-      i.receive([viewUnit({ typeId: 'Light', position: position(quarter, 0) })], TICK_MS);
+      i.receive(seen([viewUnit({ typeId: 'Light', position: position(0, 0) })]), 0);
+      i.receive(seen([viewUnit({ typeId: 'Light', position: position(quarter, 0) })]), TICK_MS);
       expect(i.drawnAt(2 * TICK_MS)[0]!.y, `${to}: before`).toBeCloseTo(hopY(HOP_MAX, q), 12);
-      i.receive([viewUnit({ typeId: to, position: position(2 * quarter, 0) })], 2 * TICK_MS);
+      i.receive(seen([viewUnit({ typeId: to, position: position(2 * quarter, 0) })]), 2 * TICK_MS);
       expect(i.drawnAt(3 * TICK_MS)[0]!.y, `${to}: mid-hop, at the old height`).toBeCloseTo(hopY(HOP_MAX, 2 * q), 12);
-      i.receive([viewUnit({ typeId: to, position: position(5 * quarter, 0) })], 3 * TICK_MS);
+      i.receive(seen([viewUnit({ typeId: to, position: position(5 * quarter, 0) })]), 3 * TICK_MS);
       expect(i.drawnAt(4 * TICK_MS)[0]!.y, `${to}: the next hop, at the new height`).toBeCloseTo(hopY(h, 5 * q), 12);
     }
     // A roller isn't mid-hop: morphed to a Hop type, it hops from its very next move.
     const i = motionIntake();
-    i.receive([viewUnit({ typeId: 'Roller', position: position(0, 0) })], 0);
-    i.receive([viewUnit({ typeId: 'Roller', position: position(quarter, 0) })], TICK_MS);
+    i.receive(seen([viewUnit({ typeId: 'Roller', position: position(0, 0) })]), 0);
+    i.receive(seen([viewUnit({ typeId: 'Roller', position: position(quarter, 0) })]), TICK_MS);
     expect(i.drawnAt(2 * TICK_MS)[0]!.y, 'rolling').toBe(0);
-    i.receive([viewUnit({ typeId: 'Mid', position: position(2 * quarter, 0) })], 2 * TICK_MS);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: position(2 * quarter, 0) })]), 2 * TICK_MS);
     expect(i.drawnAt(3 * TICK_MS)[0]!.y, 'Roller to Mid').toBeCloseTo(hopY(HOP_K / MID, q), 12);
     // The same after a Hop type turned roller lands on the move.
     const j = motionIntake();
-    j.receive([viewUnit({ typeId: 'Light', position: position(0, 0) })], 0);
-    j.receive([viewUnit({ typeId: 'Light', position: position(3 * quarter, 0) })], TICK_MS);
+    j.receive(seen([viewUnit({ typeId: 'Light', position: position(0, 0) })]), 0);
+    j.receive(seen([viewUnit({ typeId: 'Light', position: position(3 * quarter, 0) })]), TICK_MS);
     j.drawnAt(2 * TICK_MS);
-    j.receive([viewUnit({ typeId: 'Roller', position: position(5 * quarter, 0) })], 2 * TICK_MS);
+    j.receive(seen([viewUnit({ typeId: 'Roller', position: position(5 * quarter, 0) })]), 2 * TICK_MS);
     expect(j.drawnAt(3 * TICK_MS)[0]!.y, 'landed, rolling').toBe(0);
-    j.receive([viewUnit({ typeId: 'Mid', position: position(6 * quarter, 0) })], 3 * TICK_MS);
+    j.receive(seen([viewUnit({ typeId: 'Mid', position: position(6 * quarter, 0) })]), 3 * TICK_MS);
     expect(j.drawnAt(4 * TICK_MS)[0]!.y, 'Light to Roller to Mid').toBeCloseTo(hopY(HOP_K / MID, q), 12);
   });
 
@@ -346,7 +401,7 @@ describe('Hop, Roll and Slosh', () => {
     let [x, z, now] = [0, 0, 0];
     for (const { dx, dz, heading, health, typeId, gaps } of ticks) {
       [x, z] = [x + dx, z + dz];
-      i.receive([viewUnit({ typeId, position: position(x, z), heading, health, maxHealth: 120 })], now);
+      i.receive(seen([viewUnit({ typeId, position: position(x, z), heading, health, maxHealth: 120 })]), now);
       for (const gap of gaps) {
         now += gap;
         const { fill, tiltX, tiltZ } = i.drawnAt(now)[0]!;
@@ -374,18 +429,121 @@ describe('Hop, Roll and Slosh', () => {
   test('T39.7 a unit drawn for the first time starts at phase 0 with its Slosh at rest', () => {
     const quarter = Math.round((HOP_STRIDE * SUB_UNITS) / 4);
     const i = motionIntake();
-    i.receive([viewUnit({ typeId: 'Mid', position: position(0, 0) })], 0);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: position(0, 0) })]), 0);
     for (const f of [0, 0.5, 1]) expect(i.drawnAt(f * TICK_MS)[0], `appearing, at ${f}`).toMatchObject({ y: 0, tiltX: 0, tiltZ: 0 });
-    i.receive([viewUnit({ typeId: 'Mid', position: position(quarter, 0) })], TICK_MS);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: position(quarter, 0) })]), TICK_MS);
     const moving = i.drawnAt(1.5 * TICK_MS)[0]!;
     expect(moving.y, 'mid-hop').toBeGreaterThan(0);
     expect(moving.tiltX, 'sloshing').not.toBe(0);
     // Out of view, then back elsewhere: drawn for the first time again.
-    i.receive([], 2 * TICK_MS);
+    i.receive(seen([]), 2 * TICK_MS);
     const back = position(5000, 3000);
-    i.receive([viewUnit({ typeId: 'Mid', position: back })], 3 * TICK_MS);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: back })]), 3 * TICK_MS);
     for (const f of [0, 0.5, 1]) expect(i.drawnAt((3 + f) * TICK_MS)[0], `back, at ${f}`).toMatchObject({ y: 0, tiltX: 0, tiltZ: 0 });
-    i.receive([viewUnit({ typeId: 'Mid', position: position(back.x + 2 * quarter, back.z) })], 4 * TICK_MS);
+    i.receive(seen([viewUnit({ typeId: 'Mid', position: position(back.x + 2 * quarter, back.z) })]), 4 * TICK_MS);
     expect(i.drawnAt(5 * TICK_MS)[0]!.y, 'its first hop from phase 0').toBeCloseTo(hopY(HOP_K / MID, (2 * quarter) / SUB_UNITS), 12);
+  });
+});
+
+describe('Corpse', () => {
+  /** The Tick the unit dies in: its deaths entry is in that Tick's view. */
+  const DEATH = 2;
+
+  /**
+   * Feeds `i` the views of Ticks 0, 1, … as wall-clock time passes, view k arriving at `arrival(k)`: the unit
+   * `alive(k)` before DEATH, its deaths entry `dead` in Tick DEATH's view, nothing after. Returns the unit as drawn at `now`.
+   */
+  const timeline = (i: ViewIntake, alive: (tick: number) => ViewUnit, dead: ViewUnit, arrival = (k: number) => k * TICK_MS) => {
+    let next = 0;
+    return (now: number) => {
+      for (; arrival(next) <= now; next++) {
+        if (next < DEATH) i.receive(seen([alive(next)]), arrival(next));
+        else i.receive(seen([], next === DEATH ? [dead] : []), arrival(next));
+      }
+      return i.drawnAt(now)[0];
+    };
+  };
+
+  test("a unit that died in sight drains, waits, then sinks below the floor: endpoints in sim time, whatever later views show", () => {
+    const alive = () => viewUnit({ typeId: 'Roller', health: 60, maxHealth: 120, position: position(0, 0), heading: 500 });
+    const dead = viewUnit({ typeId: 'Roller', health: 0, maxHealth: 120, position: position(500, 0), heading: 700 });
+    const at = timeline(motionIntake(), alive, dead);
+    // Views arrive on time, so the Tick drawn at wall-clock `now` is now / TICK_MS − 1, and the Corpse's age is now − (DEATH + 1) · TICK_MS.
+    const died = (DEATH + 1) * TICK_MS;
+    // Its last Tick alive: it moves to where it died like a living unit, at its last fill.
+    expect(at(died - TICK_MS / 2)).toMatchObject({ x: 0.25, z: 0, y: 0, fill: 0.5, sink: 0, heading: 600 });
+    expect(at(died)).toMatchObject({ x: 0.5, z: 0, y: 0, fill: 0.5, sink: 0, heading: 700 });
+    // The drain.
+    let fill = 0.5;
+    for (let age = 10; age < CORPSE_DRAIN_MS; age += 10) {
+      const u = at(died + age)!;
+      expect(u.fill, `drain at ${age}`).toBeLessThan(fill);
+      expect(u.fill, `drain at ${age}`).toBeGreaterThan(0);
+      fill = u.fill;
+    }
+    // The wait.
+    for (const age of [CORPSE_DRAIN_MS, CORPSE_DRAIN_MS + CORPSE_WAIT_MS / 2, CORPSE_DRAIN_MS + CORPSE_WAIT_MS]) {
+      expect(at(died + age), `wait at ${age}`).toMatchObject({ x: 0.5, z: 0, y: 0, fill: 0, sink: 0, heading: 700 });
+    }
+    // The sink: y = −k², k from 0 to 1.
+    for (const k of [0.25, 0.5, 0.75]) {
+      const u = at(died + CORPSE_DRAIN_MS + CORPSE_WAIT_MS + k * CORPSE_SINK_MS)!;
+      expect(u.y, `sink at ${k}`).toBeCloseTo(-k * k, 9);
+      expect(u.sink, `sink at ${k}`).toBeCloseTo(k, 9);
+      expect(u).toMatchObject({ x: 0.5, z: 0, fill: 0, heading: 700 });
+    }
+    const last = at(died + CORPSE_MS - 1)!;
+    expect(last.y).toBeCloseTo(-1, 2);
+    expect(last.sink).toBeCloseTo(1, 2);
+    // Its sink over, it is gone.
+    expect(at(died + CORPSE_MS + 1)).toBeUndefined();
+  });
+
+  test('pause holds a Corpse and game speed scales it: drawn as each view arrives, it is the same whatever the wall-clock time between views', () => {
+    const alive = () => viewUnit({ typeId: 'Mid', health: 90, maxHealth: 120 });
+    const dead = viewUnit({ typeId: 'Mid', health: 0, maxHealth: 120 });
+    const atArrivals = (gap: number) => {
+      const at = timeline(motionIntake(), alive, dead, (k) => k * gap);
+      return Array.from({ length: CORPSE_MS / TICK_MS + DEATH + 3 }, (_, k) => at(k * gap));
+    };
+    const onTime = atArrivals(TICK_MS);
+    expect(onTime.some((u) => u && u.fill > 0 && u.fill < 0.75), 'draining').toBe(true);
+    expect(onTime.some((u) => u && u.sink > 0 && u.sink < 1), 'sinking').toBe(true);
+    expect(onTime.at(-1), 'gone').toBeUndefined();
+    expect(atArrivals(TICK_MS / 2), '2×').toEqual(onTime);
+    expect(atArrivals(3 * TICK_MS), '⅓×').toEqual(onTime);
+    // Paused: no view comes, and once its Tick is drawn the Corpse holds.
+    const at = timeline(motionIntake(), alive, dead, (k) => (k <= DEATH + 7 ? k * TICK_MS : Infinity));
+    const held = at((DEATH + 8) * TICK_MS);
+    expect(held!.fill).toBe(0);
+    for (const later of [10_000, 3_600_000]) expect(at((DEATH + 8) * TICK_MS + later), `${later} ms later`).toEqual(held);
+  });
+
+  test('a unit first seen at death leaves no Corpse', () => {
+    const i = motionIntake();
+    i.receive(seen([]), 0);
+    i.receive(seen([], [viewUnit({ typeId: 'Mid', health: 0 })]), TICK_MS);
+    for (const now of [TICK_MS, 2 * TICK_MS, 10 * TICK_MS]) expect(i.drawnAt(now)).toEqual([]);
+  });
+
+  test('a unit dying mid-hop drains and waits at its hop height, then sinks from it, its Slosh draining with its fill', () => {
+    const quarter = Math.round((HOP_STRIDE * SUB_UNITS) / 4);
+    // At rest, then a quarter of a hop in the Tick it dies.
+    const alive = () => viewUnit({ typeId: 'Mid', health: 60, maxHealth: 120, position: position(0, 0) });
+    const dead = viewUnit({ typeId: 'Mid', health: 0, maxHealth: 120, position: position(quarter, 0) });
+    const at = timeline(motionIntake(), alive, dead);
+    const died = (DEATH + 1) * TICK_MS;
+    const h = hopY(HOP_K / MID, quarter / SUB_UNITS);
+    expect(at(died - TICK_MS / 2)!.y, 'still rising').toBeLessThan(h);
+    // Held as it is at its death, not as last drawn alive.
+    const atDeath = at(died)!;
+    expect(atDeath.y).toBeCloseTo(h, 12);
+    expect(atDeath.tiltX, 'sloshing').not.toBe(0);
+    for (const age of [CORPSE_DRAIN_MS / 2, CORPSE_DRAIN_MS, CORPSE_DRAIN_MS + CORPSE_WAIT_MS]) {
+      const u = at(died + age)!;
+      expect(u.y, `at ${age}`).toBe(atDeath.y);
+      expect(Math.hypot(u.tiltX, u.tiltZ), `at ${age}`).toBeLessThanOrEqual(Math.min(u.fill, 1 - u.fill) + 1e-12);
+    }
+    for (const k of [0.5, 1 - 1 / CORPSE_SINK_MS]) expect(at(died + CORPSE_DRAIN_MS + CORPSE_WAIT_MS + k * CORPSE_SINK_MS)!.y, `sink at ${k}`).toBeCloseTo(h - k * k, 9);
   });
 });

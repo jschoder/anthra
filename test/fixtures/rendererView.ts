@@ -29,7 +29,7 @@ export function rendererViewOf(rows: readonly string[], units: readonly Observab
       [explored[i * depth + j], visible[i * depth + j], heights[i * depth + j]] = cell;
     });
   });
-  return { bounds: { width, depth }, memory: { heights, explored }, visible, units, flags };
+  return { bounds: { width, depth }, memory: { heights, explored }, visible, units, deaths: [], flags };
 }
 
 /** `rows` (see `rendererViewOf`) with every cell the same character. */
