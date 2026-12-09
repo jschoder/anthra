@@ -36,7 +36,7 @@ describe('Renderer view', () => {
     const drawn = intake.drawnAt(0);
     expect(drawn).toHaveLength(2);
     // Full health under faction 2's Tech: 300 of 300, where the baseline max health would be 100.
-    expect(drawn.find((u) => u.typeId === 'Tank')).toEqual({ typeId: 'Tank', x: 1.5, y: 0, z: 2.5, heading: 1024, scale: 0.4, colour: colourOf(2), fill: 1 });
+    expect(drawn.find((u) => u.typeId === 'Tank')).toEqual({ id: 2, typeId: 'Tank', x: 1.5, y: 0, z: 2.5, heading: 1024, scale: 0.4, colour: colourOf(2), fill: 1 });
   });
 
   test("a Faction view's terrain is its Terrain memory and Visible set, and its units are its own and the others it sees", () => {

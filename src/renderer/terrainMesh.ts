@@ -12,6 +12,7 @@ import {
   type UniformBuffer,
   VertexData,
 } from '@babylonjs/core';
+import type { Rgb } from './factionColour';
 import { FOG_TEXTURE_SIZE, createFog } from './fog';
 import { type RendererView, nothingSeen } from './rendererView';
 import { VOID_COLOUR } from './scene';
@@ -41,6 +42,28 @@ class BelowGroundDiscard extends MaterialPluginBase {
   }
 }
 
+/** A point light on the terrain, such as a Flag's beam casts ([44]). */
+export interface TerrainLight {
+  readonly position: { readonly x: number; readonly y: number; readonly z: number };
+  readonly colour: Rgb;
+  readonly strength: number;
+  /** How far its light reaches, in world units: it falls off to nothing there. */
+  readonly radius: number;
+}
+
+/** The most lights the terrain draws at once: the length of the shader's loop. */
+export const MAX_TERRAIN_LIGHTS = 32;
+
+/**
+ * The lights every chunk's shader reads: MAX_TERRAIN_LIGHTS × 2 texels, texel (k, 0) = light k's
+ * position and strength, texel (k, 1) = its colour and radius. Only the first `count` are lit.
+ */
+interface TerrainLights {
+  count: number;
+  readonly data: Float32Array;
+  readonly texture: RawTexture;
+}
+
 /** What a chunk's fog shader reads: where the chunk starts, and its fog texture. */
 interface FogSource {
   readonly cx: number;
@@ -51,13 +74,16 @@ interface FogSource {
 /**
  * Fog shading ([41]): the lit colour goes toward void by the fog amount `k`, `mix(lit, VOID, k)`. `k`
  * is the chunk's texture sampled bilinearly at the fragment's world X/Z (so a boundary ramps over
- * ±0.5 cell), mixed from its start to its target by the shared fade progress.
+ * ±0.5 cell), mixed from its start to its target by the shared fade progress. Then the terrain lights
+ * add their colour, falling off with distance, on faces turned toward them, and less the more fogged
+ * the cell is ([44]).
  */
 class TerrainFog extends MaterialPluginBase {
   constructor(
     material: Material,
     private readonly source: FogSource,
     private readonly fade: { progress: number },
+    private readonly lights: TerrainLights,
   ) {
     super(material, 'TerrainFog', 210);
     this._enable(true);
@@ -68,7 +94,7 @@ class TerrainFog extends MaterialPluginBase {
   }
 
   override getSamplers(samplers: string[]): void {
-    samplers.push('fogTexture');
+    samplers.push('fogTexture', 'terrainLights');
   }
 
   override getUniforms() {
@@ -77,8 +103,9 @@ class TerrainFog extends MaterialPluginBase {
         { name: 'fogOrigin', size: 2, type: 'vec2' },
         { name: 'fogProgress', size: 1, type: 'float' },
         { name: 'fogVoid', size: 3, type: 'vec3' },
+        { name: 'terrainLightCount', size: 1, type: 'float' },
       ],
-      fragment: 'uniform vec2 fogOrigin;\nuniform float fogProgress;\nuniform vec3 fogVoid;',
+      fragment: 'uniform vec2 fogOrigin;\nuniform float fogProgress;\nuniform vec3 fogVoid;\nuniform float terrainLightCount;',
     };
   }
 
@@ -87,6 +114,8 @@ class TerrainFog extends MaterialPluginBase {
     uniformBuffer.updateFloat('fogProgress', this.fade.progress);
     uniformBuffer.updateColor3('fogVoid', VOID);
     uniformBuffer.setTexture('fogTexture', this.source.texture);
+    uniformBuffer.updateFloat('terrainLightCount', this.lights.count);
+    uniformBuffer.setTexture('terrainLights', this.lights.texture);
   }
 
   override getCustomCode(shaderType: string): { [pointName: string]: string } | null {
@@ -94,11 +123,22 @@ class TerrainFog extends MaterialPluginBase {
     // Texel t holds the cell at origin + t - 1, centred at origin + t - 0.5. A block face lies on a
     // cell boundary, so it samples a hair inside its own block. No semicolons in GLSL comments.
     return {
-      CUSTOM_FRAGMENT_DEFINITIONS: 'uniform sampler2D fogTexture;',
+      CUSTOM_FRAGMENT_DEFINITIONS: 'uniform sampler2D fogTexture;\nuniform sampler2D terrainLights;',
       CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR: `
         vec2 fogAt = vPositionW.xz - normalW.xz * 0.01;
         vec2 fogK = texture2D(fogTexture, (fogAt - fogOrigin + 1.0) / ${FOG_TEXTURE_SIZE.toFixed(1)}).rg;
-        color.rgb = mix(color.rgb, fogVoid, mix(fogK.r, fogK.g, fogProgress));`,
+        float fogShown = mix(fogK.r, fogK.g, fogProgress);
+        color.rgb = mix(color.rgb, fogVoid, fogShown);
+        for (int i = 0; i < ${MAX_TERRAIN_LIGHTS}; i++) {
+          if (float(i) >= terrainLightCount) break;
+          vec4 lightAt = texture2D(terrainLights, vec2((float(i) + 0.5) / ${MAX_TERRAIN_LIGHTS.toFixed(1)}, 0.25));
+          vec4 lightHue = texture2D(terrainLights, vec2((float(i) + 0.5) / ${MAX_TERRAIN_LIGHTS.toFixed(1)}, 0.75));
+          vec3 toLight = lightAt.xyz - vPositionW;
+          float lightDistance = length(toLight);
+          float falloff = max(1.0 - lightDistance / lightHue.a, 0.0);
+          float facing = max(dot(normalW, toLight / max(lightDistance, 0.001)), 0.0);
+          color.rgb += lightHue.rgb * lightAt.w * falloff * falloff * facing * (1.0 - fogShown);
+        }`,
     };
   }
 }
@@ -118,8 +158,11 @@ export interface Terrain {
    * memory changed, and starts the fog fades.
    */
   receive(view: RendererView, now: number): void;
-  /** Before each frame at `now`: sets the fog fade, and uploads the out-of-date fog textures of chunks over `onScreen`. */
-  draw(now: number, onScreen: GroundRect): void;
+  /**
+   * Before each frame at `now`: sets the fog fade, uploads the out-of-date fog textures of chunks over
+   * `onScreen`, and lights the terrain with the first MAX_TERRAIN_LIGHTS of `lights` that reach it.
+   */
+  draw(now: number, onScreen: GroundRect, lights?: readonly TerrainLight[]): void;
   readonly materials: readonly Material[];
   readonly meshes: readonly Mesh[];
 }
@@ -132,6 +175,10 @@ export interface Terrain {
 export function createTerrain(scene: Scene, width: number, depth: number, casters: AbstractMesh[]): Terrain {
   const fog = createFog(width, depth);
   const fade = { progress: 1 };
+  const lightTexels = new Float32Array(MAX_TERRAIN_LIGHTS * 2 * 4);
+  const lightTexture = RawTexture.CreateRGBATexture(lightTexels, MAX_TERRAIN_LIGHTS, 2, scene, false, false, Texture.NEAREST_SAMPLINGMODE, Constants.TEXTURETYPE_FLOAT);
+  lightTexture.name = 'terrain lights';
+  const terrainLights: TerrainLights = { count: 0, data: lightTexels, texture: lightTexture };
   const materials: Material[] = [];
   const meshes: Mesh[] = [];
   const material = (name: string, setUp: (m: StandardMaterial) => void, fogSource?: FogSource): StandardMaterial => {
@@ -139,7 +186,7 @@ export function createTerrain(scene: Scene, width: number, depth: number, caster
     m.specularColor = Color3.Black();
     setUp(m);
     new BelowGroundDiscard(m);
-    if (fogSource) new TerrainFog(m, fogSource, fade);
+    if (fogSource) new TerrainFog(m, fogSource, fade, terrainLights);
     materials.push(m);
     return m;
   };
@@ -217,8 +264,18 @@ export function createTerrain(scene: Scene, width: number, depth: number, caster
       prev = view;
       received++;
     },
-    draw(now, onScreen) {
+    draw(now, onScreen, lights = []) {
       fade.progress = fog.progress(now);
+      const shown = lights.filter((l) => reaches(l, onScreen)).slice(0, MAX_TERRAIN_LIGHTS);
+      // Nothing to upload while there is no light, before and after.
+      if (shown.length > 0 || terrainLights.count > 0) {
+        shown.forEach(({ position: p, colour, strength, radius }, k) => {
+          lightTexels.set([p.x, p.y, p.z, strength], k * 4);
+          lightTexels.set([...colour, radius], (MAX_TERRAIN_LIGHTS + k) * 4);
+        });
+        terrainLights.count = shown.length;
+        lightTexture.update(lightTexels);
+      }
       for (const index of chunksOver(onScreen, width, depth)) {
         const chunk = chunks.get(idOf(index));
         if (!chunk || chunk.uploaded === received) continue;
@@ -229,6 +286,11 @@ export function createTerrain(scene: Scene, width: number, depth: number, caster
     materials,
     meshes,
   };
+}
+
+/** Whether `light` reaches over `rect`. */
+function reaches({ position: p, radius }: TerrainLight, rect: GroundRect): boolean {
+  return p.x + radius >= rect.x0 && p.x - radius <= rect.x1 && p.z + radius >= rect.z0 && p.z - radius <= rect.z1;
 }
 
 function applyGeometry(mesh: Mesh, geometry: QuadGeometry): void {

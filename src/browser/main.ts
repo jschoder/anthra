@@ -14,8 +14,8 @@ const config: MatchConfig = { factions: [] };
 worker.addEventListener(
   'message',
   ({ data }: MessageEvent<FromSimWorker>) => {
-    const show = startRenderer(canvas, data, { config, unitTypes: gameRegistries.unitTypes, visuals: gameVisuals });
-    worker.addEventListener('message', ({ data: later }: MessageEvent<FromSimWorker>) => show(later));
+    const renderer = startRenderer(canvas, data, { config, unitTypes: gameRegistries.unitTypes, visuals: gameVisuals });
+    worker.addEventListener('message', ({ data: later }: MessageEvent<FromSimWorker>) => renderer.show(later));
   },
   { once: true },
 );

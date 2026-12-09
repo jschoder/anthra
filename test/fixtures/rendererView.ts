@@ -1,4 +1,5 @@
 import type { RendererView } from '../../src/renderer/rendererView';
+import type { Flag } from '../../src/sim/flags';
 import type { ObservableUnit } from '../../src/sim/view';
 
 /** Per character: [explored, visible, height]. */
@@ -12,9 +13,9 @@ const CELLS: Record<string, readonly [number, number, number]> = {
 
 /**
  * A Renderer view from grid strings (string k is X = k, character m is Z = m): `.` visible floor,
- * `#` visible block, `:` remembered floor, `=` remembered block, `?` unexplored.
+ * `#` visible block, `:` remembered floor, `=` remembered block, `?` unexplored. It shows `units` and `flags`.
  */
-export function rendererViewOf(rows: readonly string[], units: readonly ObservableUnit[] = []): RendererView {
+export function rendererViewOf(rows: readonly string[], units: readonly ObservableUnit[] = [], flags: readonly Flag[] = []): RendererView {
   const width = rows.length;
   const depth = rows[0]?.length ?? 0;
   const heights = new Uint8Array(width * depth);
@@ -28,7 +29,7 @@ export function rendererViewOf(rows: readonly string[], units: readonly Observab
       [explored[i * depth + j], visible[i * depth + j], heights[i * depth + j]] = cell;
     });
   });
-  return { bounds: { width, depth }, memory: { heights, explored }, visible, units };
+  return { bounds: { width, depth }, memory: { heights, explored }, visible, units, flags };
 }
 
 /** `rows` (see `rendererViewOf`) with every cell the same character. */

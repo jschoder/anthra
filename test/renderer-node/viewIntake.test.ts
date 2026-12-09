@@ -50,7 +50,7 @@ describe('view intake', () => {
     i.receive([viewUnit({ position: position(1500, 2250), heading: 300, health: 30, factionId: 2 })], 1000);
     for (const now of [1000, 1000 + TICK_MS / 2, 1000 + TICK_MS]) {
       expect(i.drawnAt(now)).toEqual([
-        { typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25 },
+        { id: 1, typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25 },
       ]);
     }
   });

@@ -126,6 +126,7 @@ function withTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
 }
 
 const unitAt = (typeId: string, x: number, z: number, fields: Partial<DrawnUnit> = {}): DrawnUnit => ({
+  id: 1,
   typeId,
   x,
   y: 0,

@@ -1,11 +1,14 @@
 import { Engine } from '@babylonjs/core';
-import type { MatchConfig } from '../sim/config';
-import type { ObserverView } from '../sim/match';
+import type { FactionId, MatchConfig } from '../sim/config';
+import type { ObserverView, PlaceFlagInput } from '../sim/match';
+import type { UnitId } from '../sim/unit';
 import type { UnitTypeRegistry } from '../sim/unitType';
 import type { FactionView } from '../sim/view';
 import { type CameraState, ZOOM_DEFAULT, cameraAlpha, orthoExtent, updateCamera } from './camera';
 import { createControls } from './controls';
 import { factionColours } from './factionColour';
+import { type AnchorUnit, createFlagIntake } from './flagIntake';
+import { createFlagLayer, flagLight } from './flags';
 import { type RendererView, rendererView } from './rendererView';
 import { applyCamera, createScene } from './scene';
 import { type GroundRect, visibleGround } from './sun';
@@ -23,6 +26,14 @@ export interface RendererSetup {
   readonly visuals: UnitTypeVisualRegistry;
 }
 
+/** A running Renderer: where views go, and where the Player's placed Flags are shown at once. */
+export interface Renderer {
+  /** Draws `view` from now on: the newest view. */
+  show(view: FactionView | ObserverView): void;
+  /** Shows the Flag that `factionId`'s Player has just sent `input` for as a ghost, until a view confirms it or shows it dropped ([44]). */
+  placeFlag(factionId: FactionId, input: PlaceFlagInput): void;
+}
+
 /** Ground beyond the screen whose fog textures are kept up to date: covers the bilinear border. */
 const FOG_UPLOAD_MARGIN = 1;
 
@@ -34,15 +45,11 @@ export function groundOnScreen(state: CameraState, aspect: number): GroundRect {
 /**
  * Starts drawing on `canvas` from `view`: the bound faction's view, or the Observer view for
  * spectating ([37]). Terrain comes from Terrain memory and is shaded by fog; units are drawn one Tick
- * behind, moving smoothly between the last two views. Through the isometric camera the Player pans,
- * zooms and turns. Throws at startup on a player faction without a colour, a UnitType without a
- * visual, or a visual that leaves its footprint. Returns where later views go.
+ * behind, moving smoothly between the last two views; Flags fade in and out, and light the terrain
+ * around them. Through the isometric camera the Player pans, zooms and turns. Throws at startup on a
+ * player faction without a colour, a UnitType without a visual, or a visual that leaves its footprint.
  */
-export function startRenderer(
-  canvas: HTMLCanvasElement,
-  view: FactionView | ObserverView,
-  setup: RendererSetup,
-): (view: FactionView | ObserverView) => void {
+export function startRenderer(canvas: HTMLCanvasElement, view: FactionView | ObserverView, setup: RendererSetup): Renderer {
   const colourOf = factionColours(setup.config.factions);
   const engine = new Engine(canvas, true);
   const { scene, camera, shadows } = createScene(engine);
@@ -53,10 +60,13 @@ export function startRenderer(
   const units = createUnitLayer(scene, camera, setup.unitTypes, setup.visuals);
   casters.push(...units.casters);
   const intake = createViewIntake(setup.unitTypes, colourOf);
+  const flagIntake = createFlagIntake(colourOf);
+  const flags = createFlagLayer(scene, camera);
   const receive = (drawn: RendererView) => {
     const now = performance.now();
     terrain.receive(drawn, now);
     intake.receive(drawn.units, now);
+    flagIntake.receive(drawn, now);
   };
   receive(first);
   const controls = createControls(canvas);
@@ -67,10 +77,21 @@ export function startRenderer(
     state = updateCamera(state, input, engine.getDeltaTime(), bounds, aspect);
     applyCamera(camera, state, aspect);
     const now = performance.now();
-    terrain.draw(now, groundOnScreen(state, aspect));
-    units.draw(intake.drawnAt(now));
+    const drawnUnits = intake.drawnAt(now);
+    const byId = new Map(drawnUnits.map((u) => [u.id, u]));
+    const unitAt = (id: UnitId): AnchorUnit | undefined => {
+      const u = byId.get(id);
+      return u && { x: u.x, z: u.z, top: u.y + u.scale * units.groups.get(u.typeId)!.height };
+    };
+    const drawnFlags = flagIntake.drawnAt(now, unitAt);
+    terrain.draw(now, groundOnScreen(state, aspect), drawnFlags.map(flagLight));
+    units.draw(drawnUnits);
+    flags.draw(drawnFlags);
     scene.render();
   });
   addEventListener('resize', () => engine.resize());
-  return (latest) => receive(rendererView(latest));
+  return {
+    show: (latest) => receive(rendererView(latest)),
+    placeFlag: (factionId, input) => flagIntake.placed(factionId, input, performance.now()),
+  };
 }

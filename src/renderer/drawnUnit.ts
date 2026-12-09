@@ -1,11 +1,12 @@
 import { SUB_UNITS } from '../sim/coords';
 import type { ObservableUnit } from '../sim/view';
-import { HEADING_STEPS } from '../sim/unit';
+import { HEADING_STEPS, type UnitId } from '../sim/unit';
 import type { UnitType } from '../sim/unitType';
 import type { FactionColours, Rgb } from './factionColour';
 
 /** One unit as the Renderer draws it this frame: world units, Renderer floats. */
 export interface DrawnUnit {
+  readonly id: UnitId;
   readonly typeId: string;
   readonly x: number;
   /** Height of the mesh base above the floor: 0 at rest (a hop or a sinking Corpse moves it later). */
@@ -28,6 +29,7 @@ export const INSTANCE_DATA_STRIDE = 4;
 /** A view unit at rest, as drawn. Its colour comes from its current `factionId` through the table ([24]). */
 export function drawnUnit(unit: ObservableUnit, type: UnitType, colourOf: FactionColours): DrawnUnit {
   return {
+    id: unit.id,
     typeId: unit.typeId,
     x: unit.position.x / SUB_UNITS,
     y: 0,
