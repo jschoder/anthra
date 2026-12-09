@@ -293,7 +293,7 @@ describe('commit and Deaths', () => {
     expect(completing.hash).toBe(hashAfter(false).hash);
   });
 
-  test('T23.2 a to-Neutral Conversion at commit clamps health to Neutral’s max, clears flagAssignment and kills any Flags anchored to the unit; the UnitId is unchanged', () => {
+  test('T23.2 T22.5 a to-Neutral Conversion at commit clamps health to Neutral’s max, clears flagAssignment and kills any Flags anchored to the unit, clearing their assignees; the UnitId is unchanged', () => {
     const turncoat = scripted('Turncoat', { 1: { 2: { convertToNeutral: true } } }, { maxHealth: (f) => (f.id === 0 ? 60 : 100) });
     const match = corridorOf([turncoat], [['Turncoat', 0], ['Turncoat', 1]]);
     // Flag 1, on unit 1, takes unit 2; Flag 2 then takes unit 1.
@@ -307,7 +307,7 @@ describe('commit and Deaths', () => {
     expect(flagsOf(match)).toEqual([[2, 0]]);
   });
 
-  test('a Flag whose anchor unit dies dies with it at Deaths, releasing its units', () => {
+  test('T22.5 a Flag whose anchor unit dies dies with it at Deaths, releasing its units', () => {
     const killer = scripted('Killer', { 3: { 2: { effects: [{ kind: 'damage', target: 1, amount: 100 }] } } });
     const match = corridorOf([scripted('Guarded', {}), killer], [['Guarded', 0], ['Guarded', 1]], [['Killer', 6]]);
     match.step(inputs([1, [place(FlagKind.Guard, 1), place(FlagKind.Attack, cell(5, 0))]]));
@@ -315,6 +315,16 @@ describe('commit and Deaths', () => {
     match.step();
     expect(assignments(match)).toEqual([[2, null], [3, null]]);
     expect(flagsOf(match)).toEqual([[2, 0]]);
+  });
+
+  test('T22.5 a morph keeps the Flag anchored to the unit and the Flag it serves, with all their assignees, as its UnitId is unchanged', () => {
+    const match = corridorOf([scripted('Larva', { 1: { 2: { morph: 'Adult' } } }), scripted('Adult', {})], [['Larva', 0], ['Larva', 1]]);
+    // Flag 1, on unit 1, takes unit 2; Flag 2 then takes unit 1.
+    match.step(inputs([1, [place(FlagKind.Guard, 1), place(FlagKind.Attack, cell(6, 0))]]));
+    expect(assignments(match)).toEqual([[1, 2], [2, 1]]);
+    match.step();
+    expect(match.observerView().units.map((u) => [u.id, u.typeId, u.flagAssignment])).toEqual([[1, 'Adult', 2], [2, 'Larva', 1]]);
+    expect(flagsOf(match)).toEqual([[1, 1], [2, 1]]);
   });
 });
 

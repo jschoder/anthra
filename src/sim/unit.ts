@@ -46,7 +46,10 @@ export interface Unit {
   blockedTicks: number;
   /** Waypoint Cells ([34]): the route's turning points, the last one the target; empty without an intent. */
   path: Cell[];
-  /** The Pathing phase re-plans `path` this Tick ([34]): set by a changed intent, by being stuck and by Conversion. */
+  /**
+   * The Pathing phase re-plans `path` this Tick ([34]): set by a changed intent, by being stuck, by Conversion and by
+   * Morph.
+   */
   repathPending: boolean;
 }
 

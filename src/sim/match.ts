@@ -130,7 +130,7 @@ export function createMatch(
       recruit(registry, state);
       const results = runBehaviours(registry, state);
       commit(registry, state, results);
-      // Effects: Spawn and Morph are ticket 18's, terrain 19's.
+      // Effects, with Morph: terrain is ticket 19's.
       resolveEffects(registry, state, results);
       pathUnits(registry, state);
       moveUnits(registry, state);
@@ -165,6 +165,7 @@ export function createMatch(
         for (const v of terrainMemory.heights) hasher.int(v);
       }
       hasher.plain([...units.byId.values()]);
+      hasher.int(units.lastId);
       hasher.plain(state.deaths);
       hasher.int(state.lastFlagId);
       return hasher.digest();
@@ -234,7 +235,7 @@ function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [
  * units, so a later assignee's `completeFlag` finds none and does nothing; then `leaveFlag` releases the unit ([44]).
  * A Conversion to Neutral ([23]) kills the Flags anchored to the unit, clamps health to the unit's Neutral max, clears
  * `flagAssignment` and sets `repathPending`, for Neutral's Terrain memory ([34]); the UnitId and Traits stay. A Neutral
- * unit asking for it changes no faction, so nothing happens. Morph is ticket 18's.
+ * unit asking for it changes no faction, so nothing happens. Morph waits for the Effects phase ([35]).
  */
 function commit(registry: UnitTypeRegistry, state: SimState, results: readonly (readonly [Unit, BehaviourResult])[]): void {
   for (const [unit, result] of results) {

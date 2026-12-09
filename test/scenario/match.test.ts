@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { BASELINE_TECH } from '../../src/sim/faction';
 import { height, packGrid } from '../../src/sim/grid';
 import { loadLevel } from '../../src/sim/level';
+import { position } from '../../src/sim/coords';
 import { createMatch } from '../../src/sim/match';
 import { FixtureUnitTypeId, fixtureRegistry, fixtureType } from '../fixtures/registry';
 import { level, levelJson } from '../fixtures/world';
@@ -141,6 +142,30 @@ describe('Match skeleton', () => {
         const [a, b] = [run(0), run(1)];
         expect(a[0]).not.toBe(b[0]);
         expect(a[1]).toBe(b[1]);
+      });
+
+      test('the highest UnitId ever assigned changes it, as it names the next spawned unit', () => {
+        // With `kills`, unit 1 kills unit 2 in Tick 1. After Tick 2 the Matches differ only in that UnitId 2 was assigned.
+        const run = (kills: boolean) => {
+          const queen = fixtureType('Queen', {
+            behavior: {
+              update: (_, view) =>
+                view.tick === 1 && kills
+                  ? { effects: [{ kind: 'damage', target: 2, amount: 100 }] }
+                  : view.tick === 3 ? { effects: [{ kind: 'spawn', typeId: FixtureUnitTypeId.Blocker, position: position(1500, 500) }] } : {},
+            },
+          });
+          const units = [{ ...blocker(500, 500), typeId: 'Queen', factionId: 1 }, ...(kills ? [blocker(1500, 1500)] : [])];
+          const match = createMatch({ ...fixtureRegistry, Queen: queen }, level(['..', '..'], 1, units), { factions: [{ id: 1, player: 'human' }] }, 42);
+          match.step();
+          match.step();
+          const hash = match.stateHash();
+          match.step();
+          return { hash, ids: match.observerView().units.map((u) => u.id) };
+        };
+        const [killed, control] = [run(true), run(false)];
+        expect(killed.hash).not.toBe(control.hash);
+        expect([killed.ids, control.ids]).toEqual([[1, 3], [1, 2]]);
       });
 
       test('starting Tech state and Doctrine change it, and key order in them does not', () => {

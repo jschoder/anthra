@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { cell } from '../../src/sim/coords';
+import { cell, centerOf } from '../../src/sim/coords';
 import { packedCellAt } from '../../src/sim/grid';
 import { createMatch } from '../../src/sim/match';
 import { MoveOutcome } from '../../src/sim/unit';
@@ -61,6 +61,24 @@ describe('fog in a Match', () => {
       blind.step();
       sighted.step();
     }
+  });
+
+  test('T26.5 a unit spawned in the Effects phase adds to that Tick\'s refresh; a unit removed at Deaths does not', () => {
+    // On a 1×10 corridor, unit 1 (sight 0) kills unit 2 and spawns an Eye (sight 1) at (0, 8) in Tick 1, the Tick in
+    // which unit 2's own result widens its sight from 0 to 1.
+    const registry: UnitTypeRegistry = {
+      Spawner: fixtureType('Spawner', {
+        behavior: { update: (_, view) => (view.tick === 1 ? { effects: [{ kind: 'damage', target: 2, amount: 100 }, { kind: 'spawn', typeId: 'Eye', position: centerOf(cell(0, 8)) }] } : {}) },
+      }),
+      Dier: fixtureType('Dier', { sightRange: (unit) => unit.state.sight as number, initialState: () => ({ sight: 0 }), behavior: { update: () => ({ state: { sight: 1 } }) } }),
+      Eye: fixtureType('Eye', { sightRange: () => 1 }),
+    };
+    const match = createMatch(registry, level(['..........'], 1, [at('Spawner', 1, 0, 0), at('Dier', 1, 0, 3)]), human(1), 0);
+    const explored = () => [...match.factionView(1).memory.explored].flatMap((v, j) => (v ? [j] : []));
+    expect(explored()).toEqual([0, 3]);
+    match.step();
+    expect(match.observerView().units.map((u) => [u.id, u.typeId])).toEqual([[1, 'Spawner'], [3, 'Eye']]);
+    expect(explored()).toEqual([0, 3, 7, 8, 9]);
   });
 
   test('T26.6 a faction that loses all its units keeps its Terrain memory', () => {

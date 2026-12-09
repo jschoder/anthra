@@ -25,7 +25,7 @@ const traits = { courage: 0, sociability: TRAIT_MAX, loyalty: 7, charisma: 500 }
 const spawn = { kind: 'spawn', typeId: FixtureUnitTypeId.Blocker, position: { x: 500, z: 1500 } };
 
 describe('BehaviourResult validation', () => {
-  test('a result with every field well-formed passes, and for now commits only its state, moveIntent, Conversion, damage and heal', () => {
+  test('a result with every field well-formed passes, and for now applies all but its terrain Effects', () => {
     const moveIntent = { target: { i: -3, j: 99 }, style: { fogCost: 1000, dangerCost: 3, crowdCost: 2 }, fitRadius: MAX_RADIUS };
     const match = matchReturning({
       state: { count: 4, tag: 'b' },
@@ -48,10 +48,21 @@ describe('BehaviourResult validation', () => {
     const after = match.observerView().units;
     // Heading, Position and speed are the Movement phase's to change.
     const { heading, position, speed } = after[0]!;
-    // The off-map target is committed, then found Unreachable in the Pathing phase ([34]). The unit converts, so its
-    // damage is dropped, and its heal finds it at full health.
-    const committed = { factionId: 0, state: { count: 4, tag: 'b' }, moveIntent: null, moveOutcome: MoveOutcome.Unreachable };
-    expect(after).toEqual([{ ...before[0], heading, position, speed, ...committed }, before[1]]);
+    // The off-map target is committed, then found Unreachable in the Pathing phase ([34]). The unit converts at commit
+    // and morphs, keeping the shared `count`; then its damage is dropped, as it is Neutral, and its heal finds it at
+    // full health. The off-map spawn is refused; the other one spawns unit 3, Neutral like its emitter.
+    const committed = {
+      typeId: FixtureUnitTypeId.Counter,
+      factionId: 0,
+      state: { count: 4, seen: 0 },
+      moveIntent: null,
+      moveOutcome: MoveOutcome.Unreachable,
+    };
+    expect(after).toEqual([
+      { ...before[0], heading, position, speed, ...committed },
+      before[1],
+      expect.objectContaining({ id: 3, typeId: FixtureUnitTypeId.Blocker, factionId: 0, position: spawn.position }),
+    ]);
   });
 
   test("a committed state is a copy: changing the returned object afterwards leaves the Match's state unchanged", () => {
@@ -126,9 +137,6 @@ describe('BehaviourResult validation', () => {
     ['a spawn position off the integers', { effects: [{ ...spawn, position: { x: 1, z: 0.5 } }] }, /result\.effects\[0\]\.position\.z: expected a safe integer, got 0\.5$/],
     ['a spawn heading of HEADING_STEPS', { effects: [{ ...spawn, heading: HEADING_STEPS }] }, new RegExp(`result\\.effects\\[0\\]\\.heading: expected an integer in 0\\.\\.${HEADING_STEPS - 1}, got ${HEADING_STEPS}$`)],
     ['a negative spawn heading', { effects: [{ ...spawn, heading: -1 }] }, /result\.effects\[0\]\.heading: expected an integer in 0\.\.\d+, got -1$/],
-    ['spawn traits missing a trait', { effects: [{ ...spawn, traits: { courage: 0, sociability: 0, loyalty: 0 } }] }, /result\.effects\[0\]\.traits\.charisma: expected an integer in 0\.\.\d+, got undefined$/],
-    ['a spawn trait over TRAIT_MAX', { effects: [{ ...spawn, traits: { ...traits, loyalty: TRAIT_MAX + 1 } }] }, new RegExp(`traits\\.loyalty: expected an integer in 0\\.\\.${TRAIT_MAX}, got ${TRAIT_MAX + 1}$`)],
-    ['a fractional spawn trait', { effects: [{ ...spawn, traits: { ...traits, courage: 0.5 } }] }, /traits\.courage: expected an integer in 0\.\.\d+, got 0\.5$/],
     ['an unknown spawn trait', { effects: [{ ...spawn, traits: { ...traits, greed: 1 } }] }, /traits\.greed: expected no such field/],
     ['a terrain Effect off the map', { effects: [{ kind: 'terrain', cell: { i: 2, j: 0 }, height: 1 }] }, /result\.effects\[0\]\.cell: expected an on-map cell, got \(2, 0\)$/],
     ['a terrain Effect at a negative cell', { effects: [{ kind: 'terrain', cell: { i: 0, j: -1 }, height: 0 }] }, /result\.effects\[0\]\.cell: expected an on-map cell, got \(0, -1\)$/],
@@ -136,6 +144,16 @@ describe('BehaviourResult validation', () => {
     ['a later malformed Effect', { effects: [spawn, spawn, { kind: 'heal', target: 1, amount: -3 }] }, /result\.effects\[2\]\.amount: /],
   ])('a result with %s throws, naming the field', (_, result, message) => {
     const match = matchReturning(result);
+    expect(() => match.step()).toThrow(message);
+  });
+
+  test.each<[string, unknown, RegExp]>([
+    ['misses a trait', { courage: 0, sociability: 0, loyalty: 0 }, /result\.effects\[0\]\.traits\.charisma: expected an integer in 0\.\.\d+, got undefined$/],
+    ['holds a non-integer', { ...traits, courage: 0.5 }, /traits\.courage: expected an integer in 0\.\.\d+, got 0\.5$/],
+    ['goes over TRAIT_MAX', { ...traits, loyalty: TRAIT_MAX + 1 }, new RegExp(`traits\\.loyalty: expected an integer in 0\\.\\.${TRAIT_MAX}, got ${TRAIT_MAX + 1}$`)],
+    ['goes below 0', { ...traits, charisma: -1 }, /traits\.charisma: expected an integer in 0\.\.\d+, got -1$/],
+  ])('T42.3 a Spawn Effect whose traits %s is a malformed result and throws', (_, spawnTraits, message) => {
+    const match = matchReturning({ effects: [{ ...spawn, traits: spawnTraits }] });
     expect(() => match.step()).toThrow(message);
   });
 });
