@@ -1,15 +1,19 @@
 import type { FactionId } from './config';
 import { type Cell, type Position, cellOf } from './coords';
 import type { Doctrine, Faction, TerrainMemory } from './faction';
+import type { Flag } from './flags';
 import { visibleSet } from './fog';
 import { type CellData, OFF_MAP, height, onMap } from './grid';
 import type { SimState, Tick } from './match';
-import { type KeyedRng, RngPhase, keyedRng } from './rng';
-import type { Unit } from './unit';
+import type { KeyedRng } from './rng';
+import type { FlagId, Unit, Units } from './unit';
 import type { UnitTypeRegistry } from './unitType';
 
 /** A unit with every field, plus `maxHealth`, an Observable field computed from its owner's Tech state ([29]). */
 export type ViewUnit = Unit & { readonly maxHealth: number };
+
+/** A Flag as its faction's view shows it ([37]): with its live assigned count, and no Quota. */
+export type FlagView = Flag & { readonly assigned: number };
 
 /** What other factions see of a unit: its Observable fields ([29]). */
 export type ObservableUnit = Pick<ViewUnit, 'id' | 'typeId' | 'factionId' | 'position' | 'heading' | 'speed' | 'health' | 'maxHealth'>;
@@ -40,6 +44,8 @@ export interface FactionView {
   readonly tech: unknown;
   /** The faction's own Doctrine, per UnitTypeId ([22], [37]). */
   readonly doctrine: Readonly<Record<string, Doctrine>>;
+  /** The faction's own live Flags, in ascending FlagId ([37]). No other faction's Flag is ever in it. */
+  readonly flags: readonly FlagView[];
 }
 
 /**
@@ -94,11 +100,19 @@ export function buildFactionView(registry: UnitTypeRegistry, state: SimState, fa
     deaths: structuredClone(state.deaths.filter((u) => seen(u.position))),
     tech: structuredClone(faction.tech),
     doctrine: structuredClone(faction.doctrine),
+    flags: flagViews(state.units, faction.flags),
   };
 }
 
+/** Copies of `flags`, each with the number of `units` assigned to it. */
+export function flagViews(units: Units, flags: readonly Flag[]): FlagView[] {
+  const assigned = new Map<FlagId, number>();
+  for (const { flagAssignment: id } of units.byId.values()) if (id !== null) assigned.set(id, (assigned.get(id) ?? 0) + 1);
+  return flags.map((flag) => ({ ...structuredClone(flag), assigned: assigned.get(flag.id) ?? 0 }));
+}
+
 /** What `view`'s faction remembers of Cell `c` ([26]): null if it is on the map and unexplored; off-map, the Blocking sentinel. */
-export function cellAt(view: FactionView, c: Cell): CellData | null {
+export function cellAt(view: Pick<FactionView, 'bounds' | 'memory'>, c: Cell): CellData | null {
   if (!onMap(view.bounds, c)) return OFF_MAP;
   const k = c.i * view.bounds.depth + c.j;
   return view.memory.explored[k] ? { height: height(view.memory.heights[k]!) } : null;
@@ -109,10 +123,7 @@ export function isVisible(view: FactionView, c: Cell): boolean {
   return onMap(view.bounds, c) && view.visible[c.i * view.bounds.depth + c.j] === 1;
 }
 
-/**
- * `unit`'s Behaviour view: its faction's `view` with its own type's Doctrine, and draws keyed by
- * (seed, Tick, unit, phase) ([22]).
- */
-export function behaviourView(view: FactionView, seed: number, unit: Pick<Unit, 'id' | 'typeId'>): BehaviourView {
-  return { ...view, doctrine: view.doctrine[unit.typeId]!, rng: keyedRng(seed, RngPhase.Behaviour, view.tick, unit.id) };
+/** A Behaviour view for a unit of `typeId`: its faction's `view` with that type's Doctrine, and the unit's draws `rng` ([22]). */
+export function behaviourView(view: FactionView, typeId: string, rng: KeyedRng): BehaviourView {
+  return { ...view, doctrine: view.doctrine[typeId]!, rng };
 }

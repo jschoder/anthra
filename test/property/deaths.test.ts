@@ -1,9 +1,9 @@
 import { fc, test } from '@fast-check/vitest';
 import { expect } from 'vitest';
-import type { Behaviour, Effect } from '../../src/sim/behaviour';
+import type { Effect } from '../../src/sim/behaviour';
 import { createMatch } from '../../src/sim/match';
 import type { ViewUnit } from '../../src/sim/view';
-import { fixtureType } from '../fixtures/registry';
+import { type FixtureBehaviour, fixtureType } from '../fixtures/registry';
 import { human, level } from '../fixtures/world';
 
 /** Units at health 0 in a list of units, as `where` — which a test then expects to be empty. */
@@ -24,7 +24,7 @@ test.prop([scenes, fc.integer({ min: 0, max: 0xffff_ffff })])(
   (placements, seed) => {
     const seenAtZero: string[] = [];
     // Each Tick, damages or heals each unit it sees (itself included) with a random amount, and sometimes converts.
-    const brawler: Behaviour = {
+    const brawler: FixtureBehaviour = {
       update: (unit, view) => {
         seenAtZero.push(...atZero(`Tick ${view.tick}, unit ${unit.id}'s Behaviour view`, [...view.ownUnits, ...view.visibleOthers]));
         const effects: Effect[] = [...view.ownUnits, ...view.visibleOthers].flatMap((u, k) => {

@@ -18,11 +18,14 @@ export enum FixtureUnitTypeId {
   Mover = 'Mover',
 }
 
-/** Wants nothing, ever. */
-const inert: Behaviour = { update: () => ({}) };
+/** A fixture Behaviour: `fixtureType` fills in a left-out `considerFlag` with one that declines every Flag. */
+export type FixtureBehaviour = Pick<Behaviour, 'update'> & Partial<Behaviour>;
+
+/** Wants nothing, ever, and declines every Flag. */
+const inert: Behaviour = { update: () => ({}), considerFlag: () => false };
 
 /** `count` goes up by one each Tick; `seen` is the sum of the `count`s of the own units in the view, its own included. */
-const counter: Behaviour = {
+const counter: FixtureBehaviour = {
   update: (unit, view) => ({
     state: {
       count: (unit.state.count as number) + 1,
@@ -41,7 +44,7 @@ export const FULL_TRAIT_RANGES = Object.fromEntries(TRAIT_NAMES.map((t) => [t, {
  * Scripted: wants `target`, asking for it while it holds neither an intent nor an outcome, so it asks once
  * and stops asking after Arrived.
  */
-export const mover = (target: Cell): Behaviour => ({
+export const mover = (target: Cell): FixtureBehaviour => ({
   update: (unit) =>
     unit.moveIntent === null && unit.moveOutcome === null
       ? { moveIntent: { target, style: { fogCost: 1, dangerCost: 0, crowdCost: 0 } } }
@@ -49,13 +52,17 @@ export const mover = (target: Cell): Behaviour => ({
 });
 
 /** Keeps draws 0, 1 and 2 of its rng. */
-const roller: Behaviour = { update: (_, view) => ({ state: { rolls: [view.rng(0), view.rng(1), view.rng(2)] } }) };
+const roller: FixtureBehaviour = { update: (_, view) => ({ state: { rolls: [view.rng(0), view.rng(1), view.rng(2)] } }) };
 
 /**
  * A fixture UnitType, inert like `Blocker` unless `fields` say otherwise: radius 250, weight 20, max speed
- * MAX_STEP, sight 0, max health 100, empty UnitState and Doctrine, full trait ranges, a Behaviour that wants nothing.
+ * MAX_STEP, sight 0, max health 100, empty UnitState and Doctrine, full trait ranges, a Behaviour that wants nothing
+ * and declines every Flag.
  */
-export function fixtureType(id: string, fields: Partial<Omit<UnitType, 'id'>> = {}): UnitType {
+export function fixtureType(
+  id: string,
+  { behavior, ...fields }: Partial<Omit<UnitType, 'id' | 'behavior'>> & { behavior?: FixtureBehaviour } = {},
+): UnitType {
   return {
     id,
     collisionRadius: 250,
@@ -66,8 +73,8 @@ export function fixtureType(id: string, fields: Partial<Omit<UnitType, 'id'>> = 
     initialState: () => ({}),
     defaultDoctrine: () => ({}),
     traitRanges: FULL_TRAIT_RANGES,
-    behavior: inert,
     ...fields,
+    behavior: { ...inert, ...behavior },
   };
 }
 

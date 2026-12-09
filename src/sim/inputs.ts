@@ -1,5 +1,7 @@
-import { fail, fields, plainData, sameShape, unitTypeId } from './behaviour';
+import { checkedCell, fail, fields, plainData, sameShape, unitTypeId } from './behaviour';
 import type { FactionId } from './config';
+import { FlagKind, FlagVolume, killFlags, sameAnchor } from './flags';
+import { onMap } from './grid';
 import type { InputsByFaction, OnInvalidInput, PlayerInput, SimState } from './match';
 import { maxSpeed } from './movement';
 import type { UnitTypeRegistry } from './unitType';
@@ -24,11 +26,10 @@ export function applyInputs(
   inputsByFaction: InputsByFaction,
   onInvalid: OnInvalidInput,
 ): void {
-  const playerFactions = state.factions.length - 1;
   for (const factionId of [...inputsByFaction.keys()].sort((a, b) => a - b)) {
     for (const [k, input] of inputsByFaction.get(factionId)!.entries()) {
       try {
-        checkInput(registry, playerFactions, factionId, input, `faction ${factionId}'s inputs[${k}]`);
+        checkInput(registry, state, factionId, input, `faction ${factionId}'s inputs[${k}]`);
       } catch (error) {
         if (onInvalid === 'drop') continue;
         throw new InvalidInputError(factionId, (error as Error).message);
@@ -38,12 +39,16 @@ export function applyInputs(
   }
 }
 
-/** Throws unless `input` is a well-formed Player input for player faction `factionId`. Neutral has no Player ([23]). */
-function checkInput(registry: UnitTypeRegistry, playerFactions: number, factionId: FactionId, input: unknown, path: string): void {
+/**
+ * Throws unless `input` is a well-formed Player input for player faction `factionId` in `state` as the inputs before
+ * it left it. Neutral has no Player ([23]).
+ */
+function checkInput(registry: UnitTypeRegistry, state: SimState, factionId: FactionId, input: unknown, path: string): void {
+  const playerFactions = state.factions.length - 1;
   if (!Number.isInteger(factionId) || factionId < 1 || factionId > playerFactions) {
     fail(path, `a player faction 1..${playerFactions}`, factionId);
   }
-  const r = fields(input, path, ['kind', 'typeId', 'doctrine', 'tech']);
+  const r = fields(input, path, ['kind', 'typeId', 'doctrine', 'tech', 'flagKind', 'volume', 'anchor', 'flagId']);
   switch (r.kind) {
     case 'doctrine':
       fields(input, path, ['kind', 'typeId', 'doctrine']);
@@ -54,9 +59,39 @@ function checkInput(registry: UnitTypeRegistry, playerFactions: number, factionI
       fields(input, path, ['kind', 'tech']);
       plainData(r.tech, `${path}.tech`);
       return;
+    case 'placeFlag':
+      fields(input, path, ['kind', 'flagKind', 'volume', 'anchor']);
+      oneOf(r.flagKind, Object.values(FlagKind), `${path}.flagKind`);
+      oneOf(r.volume, Object.values(FlagVolume), `${path}.volume`);
+      checkAnchor(state, factionId, r.flagKind as FlagKind, r.anchor, `${path}.anchor`);
+      return;
+    case 'removeFlag':
+      fields(input, path, ['kind', 'flagId']);
+      if (!state.factions[factionId]!.flags.some((flag) => flag.id === r.flagId)) {
+        fail(`${path}.flagId`, `a FlagId of one of faction ${factionId}'s Flags`, r.flagId);
+      }
+      return;
     default:
-      fail(`${path}.kind`, 'doctrine or tech', r.kind);
+      fail(`${path}.kind`, 'doctrine, tech, placeFlag or removeFlag', r.kind);
   }
+}
+
+/** Only a Guard Flag may anchor to a unit, and only to an own one; a Cell anchor must be explored ([44]). */
+function checkAnchor(state: SimState, factionId: FactionId, kind: FlagKind, anchor: unknown, path: string): void {
+  if (typeof anchor === 'number') {
+    if (kind !== FlagKind.Guard) fail(path, 'a Cell (only a Guard Flag may anchor to a unit)', anchor);
+    if (state.units.byId.get(anchor)?.factionId !== factionId) fail(path, `a UnitId of faction ${factionId}`, anchor);
+    return;
+  }
+  const c = checkedCell(anchor, path);
+  const { depth } = state.grid;
+  if (!onMap(state.grid, c) || !state.factions[factionId]!.terrainMemory.explored[c.i * depth + c.j]) {
+    throw new Error(`${path}: expected a Cell faction ${factionId} has explored, got (${c.i}, ${c.j})`);
+  }
+}
+
+function oneOf(value: unknown, values: readonly string[], path: string): void {
+  if (!values.includes(value as string)) fail(path, `one of ${values.join(', ')}`, value);
 }
 
 /**
@@ -67,6 +102,16 @@ function applyInput(registry: UnitTypeRegistry, state: SimState, factionId: Fact
   const faction = state.factions[factionId]!;
   if (input.kind === 'doctrine') {
     faction.doctrine[input.typeId] = structuredClone(input.doctrine);
+    return;
+  }
+  if (input.kind === 'placeFlag') {
+    const { flagKind: kind, volume, anchor } = input;
+    killFlags(state, (flag) => flag.factionId === factionId && sameAnchor(flag.anchor, anchor));
+    faction.flags.push({ id: ++state.lastFlagId, factionId, kind, volume, anchor: structuredClone(anchor) });
+    return;
+  }
+  if (input.kind === 'removeFlag') {
+    killFlags(state, (flag) => flag.id === input.flagId);
     return;
   }
   faction.tech = structuredClone(input.tech);

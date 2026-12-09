@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { cell } from '../../src/sim/coords';
+import { type Flag, FlagKind, FlagVolume } from '../../src/sim/flags';
 import { cellAt, packedCellAt } from '../../src/sim/grid';
 import { loadLevel } from '../../src/sim/level';
-import { createMatch, loadSimState } from '../../src/sim/match';
+import { type SimState, createMatch, loadSimState } from '../../src/sim/match';
 import type { UnitTypeRegistry } from '../../src/sim/unitType';
 import { buildFactionView } from '../../src/sim/view';
 import { FixtureUnitTypeId, fixtureRegistry, fixtureType } from '../fixtures/registry';
@@ -120,5 +121,39 @@ describe('view construction', () => {
     expect(view.ownUnits.map((u) => u.maxHealth)).toEqual([101]);
     expect(view.visibleOthers.map((u) => [u.id, u.maxHealth])).toEqual([[2, 4421]]);
     expect(JSON.stringify(view)).not.toContain('tech-of-2');
+  });
+});
+
+describe('Flags in views', () => {
+  /** Faction 1's units 1, 2, 4 and faction 2's unit 3, with Flags 1 and 3 of faction 1 and Flag 2 of faction 2. */
+  const flagged = (): SimState => {
+    const blocker = (factionId: number, i: number) => ({ typeId: FixtureUnitTypeId.Blocker, factionId, position: { x: 1000 * i + 500, z: 500 } });
+    const state = world(fixtureRegistry, ['.', '.', '.', '.'], 2, [blocker(1, 0), blocker(1, 1), blocker(2, 2), blocker(1, 3)]);
+    const flag = (id: number, factionId: number, kind: FlagKind, anchor: Flag['anchor']): Flag => ({ id, factionId, kind, volume: FlagVolume.Mid, anchor });
+    state.factions[1]!.flags.push(flag(1, 1, FlagKind.Attack, cell(3, 0)), flag(3, 1, FlagKind.Guard, 4));
+    state.factions[2]!.flags.push(flag(2, 2, FlagKind.Explore, cell(3, 0)));
+    for (const [id, flagId] of [[1, 1], [2, 1], [3, 2]] as const) state.units.byId.get(id)!.flagAssignment = flagId;
+    return state;
+  };
+
+  test("T37.1 a Faction view contains none of another faction's Flags", () => {
+    const view = buildFactionView(fixtureRegistry, flagged(), 1);
+    expect(view.flags.map((f) => f.id)).toEqual([1, 3]);
+    expect(buildFactionView(fixtureRegistry, flagged(), 0).flags).toEqual([]);
+    expect(JSON.stringify(view)).not.toContain(FlagKind.Explore);
+  });
+
+  test('T37.3 an own Flag shows its kind, its volume and an assigned count equal to the own units assigned to it, and no quota', () => {
+    expect(buildFactionView(fixtureRegistry, flagged(), 1).flags).toEqual([
+      { id: 1, factionId: 1, kind: FlagKind.Attack, volume: FlagVolume.Mid, anchor: cell(3, 0), assigned: 2 },
+      { id: 3, factionId: 1, kind: FlagKind.Guard, volume: FlagVolume.Mid, anchor: 4, assigned: 0 },
+    ]);
+  });
+
+  test('a Faction view holds a snapshot of its Flags: changing it leaves the state unchanged', () => {
+    const state = flagged();
+    const view = buildFactionView(fixtureRegistry, state, 1);
+    (view.flags[0]!.anchor as { i: number }).i = 0;
+    expect(state.factions[1]!.flags[0]!.anchor).toEqual(cell(3, 0));
   });
 });

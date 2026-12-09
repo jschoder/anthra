@@ -22,6 +22,7 @@ const wander: Behaviour = {
           },
         }
       : {},
+  considerFlag: () => false,
 };
 
 /** The `Eye` fixture types, wandering. */

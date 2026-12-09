@@ -1,4 +1,5 @@
 import type { FactionId } from './config';
+import type { Flag } from './flags';
 
 /**
  * Provisional: the Tech state a faction starts with when its Level sets none. Its contents arrive
@@ -23,12 +24,14 @@ export interface TerrainMemory {
   readonly explored: Uint8Array;
 }
 
-/** A Faction's state ([23]). Flags arrive with ticket 17. */
+/** A Faction's state ([23]). */
 export interface Faction {
   readonly id: FactionId;
   /** Opaque plain data under the value rule ([18]); its contents are provisional until Map ticket 53. */
   tech: unknown;
   /** One Doctrine per UnitTypeId of the Match's registry. */
   readonly doctrine: Record<string, Doctrine>;
+  /** Its live Flags, in ascending FlagId; always empty for Neutral ([23]). */
+  flags: Flag[];
   readonly terrainMemory: TerrainMemory;
 }

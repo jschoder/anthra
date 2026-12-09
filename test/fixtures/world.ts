@@ -1,5 +1,6 @@
 import { type Level, loadLevel } from '../../src/sim/level';
 import { type SimState, type Tick, loadSimState } from '../../src/sim/match';
+import { RngPhase, keyedRng } from '../../src/sim/rng';
 import type { UnitId } from '../../src/sim/unit';
 import type { UnitTypeRegistry } from '../../src/sim/unitType';
 import { type BehaviourView, type ViewUnit, behaviourView, buildFactionView } from '../../src/sim/view';
@@ -48,5 +49,5 @@ export function behaviourInputs(
 ): { unit: ViewUnit; view: BehaviourView } {
   const view = buildFactionView(registry, { ...state, tick }, state.units.byId.get(id)!.factionId);
   const unit = view.ownUnits.find((u) => u.id === id)!;
-  return { unit, view: behaviourView(view, state.seed, unit) };
+  return { unit, view: behaviourView(view, unit.typeId, keyedRng(state.seed, RngPhase.Behaviour, tick, id)) };
 }

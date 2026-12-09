@@ -3,6 +3,7 @@ import { hitsBlocking, unitsOverlap } from './collision';
 import { type FactionId, type MatchConfig, NEUTRAL, validateConfig } from './config';
 import { resolveEffects } from './effects';
 import type { Doctrine, Faction } from './faction';
+import { type FlagAnchor, type FlagKind, type FlagVolume, killFlags, recruit } from './flags';
 import { refreshTerrainMemory } from './fog';
 import { type Grid, type PackedGrid, copyGrid, packGrid } from './grid';
 import { createHasher } from './hash';
@@ -10,10 +11,21 @@ import { applyInputs } from './inputs';
 import type { Level } from './level';
 import { moveUnits } from './movement';
 import { pathUnits } from './path';
+import { RngPhase, keyedRng } from './rng';
 import { rollTraits } from './traits';
-import { type Unit, type Units, createUnits } from './unit';
+import { type FlagId, type Unit, type Units, createUnits } from './unit';
 import { type UnitTypeRegistry, validateRegistry } from './unitType';
-import { type FactionView, type ObservableUnit, type ViewUnit, behaviourView, buildFactionView, observable, viewUnit } from './view';
+import {
+  type FactionView,
+  type FlagView,
+  type ObservableUnit,
+  type ViewUnit,
+  behaviourView,
+  buildFactionView,
+  flagViews,
+  observable,
+  viewUnit,
+} from './view';
 
 export type Tick = number;
 
@@ -36,8 +48,26 @@ export interface TechInput {
   readonly tech: unknown;
 }
 
-/** One change a Player asks for ([23], ADR 0010). Flags arrive with ticket 17. */
-export type PlayerInput = DoctrineInput | TechInput;
+/**
+ * Provisional format until Map ticket 54: places a Flag for the faction. A Cell anchor must be a Cell the faction has
+ * explored; only a Guard Flag may anchor to a unit, one of the faction's own. A Flag the faction already holds on the
+ * same anchor dies first ([44]).
+ */
+export interface PlaceFlagInput {
+  readonly kind: 'placeFlag';
+  readonly flagKind: FlagKind;
+  readonly volume: FlagVolume;
+  readonly anchor: FlagAnchor;
+}
+
+/** Provisional format until Map ticket 54: removes one of the faction's live Flags, releasing its units. */
+export interface RemoveFlagInput {
+  readonly kind: 'removeFlag';
+  readonly flagId: FlagId;
+}
+
+/** One change a Player asks for ([23], ADR 0010). */
+export type PlayerInput = DoctrineInput | TechInput | PlaceFlagInput | RemoveFlagInput;
 
 /** Each faction's inputs for one Tick, in (arrival or index) order. */
 export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
@@ -53,6 +83,8 @@ export interface ObserverView {
   readonly units: readonly ViewUnit[];
   /** Every unit the last Tick's Deaths removed: its Observable fields as it died, in ascending UnitId ([37]). */
   readonly deaths: readonly ObservableUnit[];
+  /** Every faction's live Flags, by FactionId, then in ascending FlagId ([37]). */
+  readonly flags: readonly FlagView[];
 }
 
 export interface Match {
@@ -76,6 +108,8 @@ export interface SimState {
   readonly units: Units;
   /** The units the last Deaths phase removed: their Observable fields as they died, in ascending UnitId ([30]). */
   deaths: readonly ObservableUnit[];
+  /** The highest FlagId ever assigned (0 before the first), so FlagIds are never reused ([23]). */
+  lastFlagId: FlagId;
 }
 
 export function createMatch(
@@ -93,7 +127,7 @@ export function createMatch(
     step(inputsByFaction = new Map(), onInvalid = 'throw') {
       state.tick++;
       applyInputs(registry, state, inputsByFaction, onInvalid);
-      // Recruitment: ticket 17.
+      recruit(registry, state);
       const results = runBehaviours(registry, state);
       commit(registry, state, results);
       // Effects: Spawn and Morph are ticket 18's, terrain 19's.
@@ -115,6 +149,7 @@ export function createMatch(
       grid: packGrid(grid),
       units: [...units.byId.values()].map((u) => viewUnit(registry, factions, u)),
       deaths: structuredClone(state.deaths),
+      flags: flagViews(units, factions.flatMap((f) => f.flags)),
     }),
     stateHash() {
       const hasher = createHasher();
@@ -131,6 +166,7 @@ export function createMatch(
       }
       hasher.plain([...units.byId.values()]);
       hasher.plain(state.deaths);
+      hasher.int(state.lastFlagId);
       return hasher.digest();
     },
   };
@@ -151,13 +187,14 @@ export function loadSimState(registry: UnitTypeRegistry, level: Level, seed: num
       id,
       tech: structuredClone(tech),
       doctrine: startingDoctrine(registry, doctrine, `${path}.doctrine`),
+      flags: [],
       terrainMemory:
         id === 0
           ? { heights: packGrid(grid).heights, explored: new Uint8Array(cellCount).fill(1) }
           : { heights: new Uint8Array(cellCount), explored: new Uint8Array(cellCount) },
     };
   });
-  const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed), deaths: [] };
+  const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed), deaths: [], lastFlagId: 0 };
   refreshTerrainMemory(registry, state);
   return state;
 }
@@ -183,19 +220,21 @@ function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [
   const ownCopies = new Map(views.flatMap((view) => view.ownUnits.map((u) => [u.id, u] as const)));
   return [...state.units.byId.values()].map((unit) => {
     const type = registry[unit.typeId]!;
-    const result = type.behavior.update(ownCopies.get(unit.id)!, behaviourView(views[unit.factionId]!, state.seed, unit));
+    const rng = keyedRng(state.seed, RngPhase.Behaviour, state.tick, unit.id);
+    const result = type.behavior.update(ownCopies.get(unit.id)!, behaviourView(views[unit.factionId]!, unit.typeId, rng));
     const context = { registry, type, bounds: state.grid, lastUnitId: state.units.lastId };
     return [unit, validateResult(result, context, `unit ${unit.id}'s result`)] as const;
   });
 }
 
 /**
- * Commit: applies every result at once. A state and an intent are copied in, so no Behaviour keeps a handle on
- * sim state. Any intent written, null (a cancel) included, empties `moveOutcome`; one that routes differently from
- * the unit's current intent sets `repathPending` ([34]). A Conversion to Neutral ([23]) clamps health to the unit's
- * Neutral max, clears `flagAssignment` and sets `repathPending`, for Neutral's Terrain memory ([34]); the UnitId and
- * Traits stay. A Neutral unit asking for it changes no faction, so nothing happens. The other fields take effect
- * with the tickets that build them.
+ * Commit: applies every result, in ascending UnitId. A state and an intent are copied in, so no Behaviour keeps a
+ * handle on sim state. Any intent written, null (a cancel) included, empties `moveOutcome`; one that routes differently
+ * from the unit's current intent sets `repathPending` ([34]). `completeFlag` kills the unit's Flag, releasing all its
+ * units, so a later assignee's `completeFlag` finds none and does nothing; then `leaveFlag` releases the unit ([44]).
+ * A Conversion to Neutral ([23]) kills the Flags anchored to the unit, clamps health to the unit's Neutral max, clears
+ * `flagAssignment` and sets `repathPending`, for Neutral's Terrain memory ([34]); the UnitId and Traits stay. A Neutral
+ * unit asking for it changes no faction, so nothing happens. Morph is ticket 18's.
  */
 function commit(registry: UnitTypeRegistry, state: SimState, results: readonly (readonly [Unit, BehaviourResult])[]): void {
   for (const [unit, result] of results) {
@@ -205,7 +244,11 @@ function commit(registry: UnitTypeRegistry, state: SimState, results: readonly (
       unit.moveIntent = structuredClone(result.moveIntent);
       unit.moveOutcome = null;
     }
+    const assignment = unit.flagAssignment;
+    if (result.completeFlag && assignment !== null) killFlags(state, (flag) => flag.id === assignment);
+    if (result.leaveFlag) unit.flagAssignment = null;
     if (result.convertToNeutral && unit.factionId !== NEUTRAL) {
+      killFlags(state, (flag) => flag.anchor === unit.id);
       unit.factionId = NEUTRAL;
       unit.health = Math.min(unit.health, registry[unit.typeId]!.maxHealth(state.factions[NEUTRAL]!));
       unit.flagAssignment = null;
@@ -215,12 +258,14 @@ function commit(registry: UnitTypeRegistry, state: SimState, results: readonly (
 }
 
 /**
- * Deaths ([18], [20], [30]): every unit at health 0 is removed, and kept as its Observable fields for the views'
- * `deaths`. Until now it moved and blocked like any other.
+ * Deaths ([18], [20], [22], [30]): every unit at health 0 is removed, and kept as its Observable fields for the views'
+ * `deaths`; the Flags anchored to it die, releasing their units. Until now it moved and blocked like any other.
  */
 function removeDead(registry: UnitTypeRegistry, state: SimState): void {
   const dead = [...state.units.byId.values()].filter((u) => u.health === 0);
   state.deaths = dead.map((u) => observable(viewUnit(registry, state.factions, u)));
+  const ids = new Set(dead.map((u) => u.id));
+  killFlags(state, (flag) => typeof flag.anchor === 'number' && ids.has(flag.anchor));
   for (const unit of dead) state.units.remove(unit.id);
 }
 

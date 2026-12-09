@@ -6,7 +6,7 @@ import type { Traits } from './traits';
 /** Assigned at Spawn from 1 up, never reused. */
 export type UnitId = number;
 
-/** Monotonic per Match, never reused (ticket 17). */
+/** Monotonic and global per Match, from 1 up, never reused ([23]). */
 export type FlagId = number;
 
 /** Binary angles per full turn (ADR 0006). */

@@ -12,10 +12,10 @@ describe('Match skeleton', () => {
   test('a Match starts at Tick 0, steps Tick by Tick and shows its Grid in the Observer view', () => {
     const lvl = level(['.#', '..', '#.']);
     const match = createMatch(fixtureRegistry, lvl, { factions: [] }, 7);
-    expect(match.observerView()).toEqual({ tick: 0, grid: packGrid(lvl.grid), units: [], deaths: [] });
+    expect(match.observerView()).toEqual({ tick: 0, grid: packGrid(lvl.grid), units: [], deaths: [], flags: [] });
     expect(match.step()).toBe(1);
     expect(match.step()).toBe(2);
-    expect(match.observerView()).toEqual({ tick: 2, grid: packGrid(lvl.grid), units: [], deaths: [] });
+    expect(match.observerView()).toEqual({ tick: 2, grid: packGrid(lvl.grid), units: [], deaths: [], flags: [] });
   });
 
   test('the Observer view is a snapshot: changing it leaves the Match unchanged', () => {
@@ -70,6 +70,7 @@ describe('Match skeleton', () => {
       deaths: [],
       tech: BASELINE_TECH,
       doctrine: Object.fromEntries(Object.keys(fixtureRegistry).map((typeId) => [typeId, {}])),
+      flags: [],
     });
     expect([0, 1, 2].map((id) => match.factionView(id))).toEqual([view(0, 1), view(1, 0), view(2, 0)]);
   });

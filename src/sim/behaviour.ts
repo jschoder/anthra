@@ -3,15 +3,17 @@ import { onMap } from './grid';
 import { TRAIT_MAX, TRAIT_NAMES, type Traits } from './traits';
 import { HEADING_STEPS, type Heading, type UnitId, type UnitState } from './unit';
 import { MAX_RADIUS, type UnitType, type UnitTypeRegistry } from './unitType';
-import type { BehaviourView, ViewUnit } from './view';
+import type { BehaviourView, FlagView, ViewUnit } from './view';
 
 /**
  * A UnitType's one shared, stateless Behaviour ([22]). `update` reads its unit and the start-of-Tick view,
  * mutates nothing, and returns what the unit wants; the engine commits every result after all Behaviours have run.
- * `considerFlag` arrives with Flags (ticket 17).
+ * `considerFlag` says whether the unit accepts `flag`'s Recruitment, from its faction's view at its first ask in the
+ * Recruitment phase; it too mutates nothing.
  */
 export interface Behaviour {
   update(unit: Readonly<ViewUnit>, view: BehaviourView): BehaviourResult;
+  considerFlag(unit: Readonly<ViewUnit>, flag: FlagView, view: BehaviourView): boolean;
 }
 
 /** Integer path costs a Behaviour picks per MoveIntent ([34]): `fogCost ≥ 1`, `dangerCost ≥ 0`, `crowdCost ≥ 0`. */
@@ -146,7 +148,7 @@ function effect(value: unknown, path: string, context: ResultContext): void {
   }
 }
 
-function checkedCell(value: unknown, path: string): Cell {
+export function checkedCell(value: unknown, path: string): Cell {
   const c = fields(value, path, ['i', 'j']);
   return cell(safeInteger(c.i, `${path}.i`), safeInteger(c.j, `${path}.j`));
 }

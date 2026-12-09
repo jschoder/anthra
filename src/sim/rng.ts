@@ -4,6 +4,7 @@ import { createHasher } from './hash';
 export enum RngPhase {
   Traits = 1,
   Behaviour = 2,
+  Recruitment = 3,
 }
 
 /** A uint32 draw keyed by integers, e.g. (seed, phase, UnitId, n): counter-based, so no draw depends on any other ([22]). */

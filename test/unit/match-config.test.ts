@@ -23,6 +23,11 @@ describe('T46.2 a Match config must bind exactly the player factions 1..playerFa
     });
   }
 
+  test('T37.5 binding the Observer view to a Player is a load error', () => {
+    const factions = [...bind(1), { id: 'observer', player: { ai: 'Idle' } }] as unknown as FactionConfig[];
+    expect(() => createMatch(fixtureRegistry, level(['.'], 1), { factions }, 0)).toThrow(/config\.factions/);
+  });
+
   test('binding exactly 1..N in any order loads', () => {
     const match = createMatch(fixtureRegistry, level(['.'], 3), { factions: bind(3, 1, 2) }, 0);
     expect(match.observerView().tick).toBe(0);
