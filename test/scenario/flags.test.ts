@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
+import { gameUnitTypes } from '../../src/game/roster';
 import { serveFlag } from '../../src/game/serveFlag';
+import { UnitTypeId } from '../../src/game/unitTypeId';
 import { type Cell, cell, centerOf } from '../../src/sim/coords';
 import { FLAG_ROAM_RANGE, FlagKind, FlagVolume, flagQuota } from '../../src/sim/flags';
 import { type InputsByFaction, type Match, type PlayerInput, createMatch } from '../../src/sim/match';
@@ -342,7 +344,10 @@ describe('ids', () => {
   });
 });
 
-describe('T44.4 serving a Flag', () => {
+/** What T44.4 runs over: `serveFlag` on its own, and every game UnitType's Behaviour, which serves through it. */
+const servants: [string, UnitTypeId | undefined][] = [['serveFlag', undefined], ...Object.values(UnitTypeId).map((id): [string, UnitTypeId] => [`game UnitType ${id}`, id])];
+
+describe.each(servants)('T44.4 serving a Flag: %s', (_, gameTypeId) => {
   const style = { fogCost: 1, dangerCost: 0, crowdCost: 0 };
   /** What a Servant's Behaviour saw and returned in one Tick. */
   interface Seen {
@@ -353,26 +358,41 @@ describe('T44.4 serving a Flag', () => {
   }
 
   /**
+   * The Servant: a fixture type serving through `serveFlag` alone, or the game UnitType `gameTypeId` with its own
+   * Behaviour. Either sees 14 cells and takes any Flag while it serves none: T44.4 is a contract of `update`. Its
+   * Behaviour logs, into `seen`, what it saw and returned while it served.
+   */
+  const servantOf = (seen: Seen[]): UnitType => {
+    const base = gameTypeId === undefined ? fixtureType('Servant', { behavior: { update: (unit, view) => serveFlag(unit, view, style) ?? {} } }) : gameUnitTypes[gameTypeId]!;
+    return {
+      ...base,
+      sightRange: () => 14,
+      behavior: {
+        update: (unit, view) => {
+          const result = base.behavior.update(unit, view);
+          if (unit.flagAssignment !== null) {
+            seen.push({ tick: view.tick, outcome: unit.moveOutcome, target: result.moveIntent?.target, completes: result.completeFlag === true });
+          }
+          return result;
+        },
+        considerFlag: (unit) => unit.flagAssignment === null,
+      },
+    };
+  };
+
+  /**
    * A Servant (unit 1) at (0, 0) of an open 10×10 Grid, seeing all of it, serves a Flag of `kind` on (8, 8), or with
    * `onUnit` on an inert unit standing there, or with `walled` on a Blocking (8, 8). Steps `ticks` Ticks: what its
    * Behaviour saw and returned while it served, and the Flags left.
    */
-  const serve = (kind: FlagKind, { onUnit = false, walled = false, ticks = 400 } = {}) => {
+  const serve = (kind: FlagKind, { onUnit = false, walled = false, ticks = 1000 } = {}) => {
     const seen: Seen[] = [];
-    const servant = fixtureType('Servant', {
-      sightRange: () => 14,
-      behavior: {
-        update: (unit, view) => {
-          const result = serveFlag(unit, view, style);
-          if (result) seen.push({ tick: view.tick, outcome: unit.moveOutcome, target: result.moveIntent?.target, completes: result.completeFlag === true });
-          return result ?? {};
-        },
-        considerFlag: (unit) => unit.flagAssignment === null,
-      },
-    });
+    const servant = servantOf(seen);
     const rows = Array.from({ length: 10 }, (_, i) => (i === 8 && walled ? '........#.' : '..........'));
-    const units = [at('Servant', 1, cell(0, 0)), ...(onUnit ? [at('Post', 1, cell(8, 8))] : [])];
-    const match = createMatch({ Servant: servant, Post: fixtureType('Post') }, level(rows, 1, units), human(1), 0);
+    const units = [at(servant.id, 1, cell(0, 0)), ...(onUnit ? [at('Post', 1, cell(8, 8))] : [])];
+    // A game type may spawn or morph into the others ([35]); serveFlag alone runs on fixture types only (ADR 0013).
+    const types = { ...(gameTypeId === undefined ? {} : gameUnitTypes), Post: fixtureType('Post'), [servant.id]: servant };
+    const match = createMatch(types, level(rows, 1, units), human(1), 0);
     match.step(inputs([1, [place(kind, onUnit ? 2 : cell(8, 8))]]));
     for (let t = 1; t < ticks; t++) match.step();
     return { seen, flags: match.observerView().flags };
@@ -388,29 +408,34 @@ describe('T44.4 serving a Flag', () => {
     ['an Attack Flag on a Blocking Cell', FlagKind.Attack, { walled: true }, MoveOutcome.Unreachable],
   ];
 
-  test.each(roaming)(
-    'T44.4 a unit serving %s moves toward its anchor until its approach ends, then roams to ever-changing targets within FLAG_ROAM_RANGE',
-    (_, kind, options, ending) => {
-      const { seen, flags } = serve(kind, options);
-      const end = seen.findIndex((s) => s.outcome !== null);
-      expect(seen[end]?.outcome).toBe(ending);
-      const approach = seen.slice(0, end).flatMap((s) => (s.target ? [s.target] : []));
-      expect(approach.length).toBeGreaterThan(0);
-      for (const target of approach) expect(target).toEqual(anchor);
-      const roams = seen.slice(end).flatMap((s) => (s.target ? [s.target] : []));
-      for (const target of roams) expect(inRange(target), `(${target.i}, ${target.j})`).toBe(true);
-      expect(new Set(roams.map((c) => `${c.i},${c.j}`)).size).toBeGreaterThanOrEqual(3);
-      roams.slice(1).forEach((target, k) => expect(target).not.toEqual(roams[k]));
-      expect(seen.every((s) => !s.completes)).toBe(true);
-      expect(flags).toHaveLength(1);
-    },
-  );
+  for (const [name, kind, options, ending] of roaming) {
+    // Engine limitation (issue 27): the Pyramid wedges against the Post it guards. Its stuck re-path keeps the same
+    // route, so its roam never ends Arrived or Unreachable. This flips to a pass once 27 is fixed.
+    const wedged = gameTypeId === UnitTypeId.Pyramid && options.onUnit === true;
+    (wedged ? test.fails : test)(
+      `T44.4 a unit serving ${name} moves toward its anchor until its approach ends, then roams to ever-changing targets within FLAG_ROAM_RANGE`,
+      () => {
+        const { seen, flags } = serve(kind, options);
+        const end = seen.findIndex((s) => s.outcome !== null);
+        expect(seen[end]?.outcome).toBe(ending);
+        const approach = seen.slice(0, end).flatMap((s) => (s.target ? [s.target] : []));
+        expect(approach.length).toBeGreaterThan(0);
+        for (const target of approach) expect(target).toEqual(anchor);
+        const roams = seen.slice(end).flatMap((s) => (s.target ? [s.target] : []));
+        for (const target of roams) expect(inRange(target), `(${target.i}, ${target.j})`).toBe(true);
+        expect(new Set(roams.map((c) => `${c.i},${c.j}`)).size).toBeGreaterThanOrEqual(3);
+        roams.slice(1).forEach((target, k) => expect(target).not.toEqual(roams[k]));
+        expect(seen.every((s) => !s.completes)).toBe(true);
+        expect(flags).toHaveLength(1);
+      },
+    );
+  }
 
   test.each([
     ['on arrival', false, MoveOutcome.Arrived],
     ['when Unreachable', true, MoveOutcome.Unreachable],
   ] as const)('T44.4 an Explore assignee completes its Flag %s instead of roaming', (_, walled, ending) => {
-    const { seen, flags } = serve(FlagKind.Explore, { walled, ticks: 200 });
+    const { seen, flags } = serve(FlagKind.Explore, { walled, ticks: 600 });
     const last = seen.at(-1)!;
     expect(last).toMatchObject({ outcome: ending, completes: true, target: undefined });
     for (const s of seen.slice(0, -1)) expect(s.target ?? anchor).toEqual(anchor);

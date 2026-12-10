@@ -13,8 +13,8 @@ import { type BehaviourView, type ViewUnit, cellAt } from '../sim/view';
  * An intent it already holds within the range stands. An Explore assignee completes its Flag instead of roaming.
  *
  * Stateless, so it can't tell an outcome of its approach from one left over from before it was recruited. Accepted
- * limitations, for ticket 26 to revisit: a recruit already within the range roams at once (an Explore one completes at
- * once), and so does an idle recruit still holding an old Unreachable.
+ * limitations, kept by the starter roster (ticket 26): a recruit already within the range roams at once (an Explore one
+ * completes at once), and so does an idle recruit still holding an old Unreachable.
  */
 export function serveFlag(unit: Readonly<ViewUnit>, view: BehaviourView, style: PathStyle): BehaviourResult | null {
   const flag = view.flags.find((f) => f.id === unit.flagAssignment);
@@ -27,7 +27,8 @@ export function serveFlag(unit: Readonly<ViewUnit>, view: BehaviourView, style: 
   return { moveIntent: { target: roamSpot(unit, view, anchor), style } };
 }
 
-function inRange(c: Cell, anchor: Cell): boolean {
+/** `c` lies within FLAG_ROAM_RANGE cells of `anchor` ([44]). */
+export function inRange(c: Cell, anchor: Cell): boolean {
   return (c.i - anchor.i) ** 2 + (c.j - anchor.j) ** 2 <= FLAG_ROAM_RANGE ** 2;
 }
 

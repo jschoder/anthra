@@ -1,5 +1,6 @@
 // The browser build: SimCore in a Worker, the Renderer on the main thread, each AI Player in its own Worker (ADR 0012).
 import demoLevel from '../../levels/demo.json';
+import demoMatch from '../../levels/demo.match.json';
 import { gameRegistries } from '../game/registries';
 import { gameVisuals } from '../game/visuals';
 import { startRenderer } from '../renderer/renderer';
@@ -8,7 +9,8 @@ import { startBrowserMatch } from './browserMatch';
 import type { ViewMessage } from './protocol';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
-const config: MatchConfig = { factions: [] };
+// The demo Match config's factions: the same file `run` plays. The browser runs on past its `maxTicks`.
+const config: MatchConfig = { factions: demoMatch.factions };
 
 const { sim } = await startBrowserMatch({
   level: demoLevel,

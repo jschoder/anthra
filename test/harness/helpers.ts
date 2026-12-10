@@ -7,10 +7,17 @@ import { levelJson } from '../fixtures/world';
 
 /** Where the harness global setup builds the test CLI entry (`test/fixtures/cli.ts`). */
 export const TEST_CLI = resolve(import.meta.dirname, '../../node_modules/.cache/anthra/test-cli.mjs');
+/** Where the harness global setup builds the shipped bin's entry (`src/harness/bin.ts`), with the game registries. */
+export const GAME_CLI = resolve(import.meta.dirname, '../../node_modules/.cache/anthra/game-cli.mjs');
 
 /** Runs the built test CLI in `cwd` as a real process. */
-export function cli(cwd: string, ...args: string[]) {
-  const { status, signal, stdout, stderr } = spawnSync(process.execPath, [TEST_CLI, ...args], { cwd, encoding: 'utf8' });
+export const cli = (cwd: string, ...args: string[]) => spawnCli(TEST_CLI, cwd, args);
+
+/** Runs the built shipped bin in `cwd` as a real process. */
+export const gameCli = (cwd: string, ...args: string[]) => spawnCli(GAME_CLI, cwd, args);
+
+function spawnCli(bin: string, cwd: string, args: string[]) {
+  const { status, signal, stdout, stderr } = spawnSync(process.execPath, [bin, ...args], { cwd, encoding: 'utf8' });
   return { status, signal, stdout, stderr };
 }
 

@@ -1,0 +1,8 @@
+{
+  "level": "demo.json",
+  "maxTicks": 3000,
+  "factions": [
+    { "id": 1, "player": { "ai": "Skirmish" }, "colour": "#e4572e" },
+    { "id": 2, "player": { "ai": "Skirmish" }, "colour": "#2e86e4" }
+  ]
+}
