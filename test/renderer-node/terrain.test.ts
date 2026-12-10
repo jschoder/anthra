@@ -8,8 +8,10 @@ import {
   type TerrainAccessor,
   VOID_FRAME,
   chunkGeometry,
+  chunksAround,
   chunksOver,
   dirtyChunks,
+  movingBlockGeometry,
   terrainAccessor,
   voidFrameGeometry,
 } from '../../src/renderer/terrain';
@@ -152,6 +154,20 @@ describe('terrain geometry', () => {
   });
 });
 
+test('a moving block is a block top at its top and a side face toward every neighbour, BLOCK_HEIGHT down from it, whatever is next to it ([48])', () => {
+  const blocks = [{ i: 2, j: 5, top: 0.25 }, { i: 3, j: 5, top: BLOCK_HEIGHT }];
+  const quads = quadsOf(movingBlockGeometry(blocks));
+  expect(quads.map(label).sort()).toEqual(
+    ['top 2,5', 'face 2,5 -x', 'face 2,5 +x', 'face 2,5 -z', 'face 2,5 +z', 'top 3,5', 'face 3,5 -x', 'face 3,5 +x', 'face 3,5 -z', 'face 3,5 +z'].sort(),
+  );
+  for (const { i, top } of blocks) {
+    const own = quads.filter((q) => label(q).includes(` ${i},5`));
+    expect(new Set(own.flatMap((q) => q.ys)), `block ${i}`).toEqual(new Set([top - BLOCK_HEIGHT, top]));
+    expect(own.filter((q) => q.normal[1] === 1).flatMap((q) => q.ys), `block ${i}: top`).toEqual([top, top, top, top]);
+  }
+  expect(movingBlockGeometry([]).indices.length).toBe(0);
+});
+
 test('Terrain memory reads as terrain: an explored cell as remembered, visible or not, and unexplored and off-map as nothing', () => {
   const cellAt = terrainAccessor(rendererViewOf(['.#', ':=', '??']));
   expect([cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)].map(cellAt)).toEqual([{ height: 0 }, { height: 1 }, { height: 0 }, { height: 1 }]);
@@ -162,7 +178,7 @@ test('every terrain triangle winds the same way around its normal, whatever way 
   const { cellAt, width, depth } = terrain(['?.#', '#..', '.#?']);
   const chunk = chunkGeometry(cellAt, width, depth, 0, 0);
   const signs = new Set<number>();
-  for (const g of [chunk.floor, chunk.block, voidFrameGeometry(width, depth)]) {
+  for (const g of [chunk.floor, chunk.block, voidFrameGeometry(width, depth), movingBlockGeometry([{ i: 1, j: 1, top: 0.5 }])]) {
     for (let t = 0; t < g.indices.length; t += 3) {
       const [a, b, c] = [0, 1, 2].map((k) => {
         const v = g.indices[t + k]! * 3;
@@ -209,6 +225,12 @@ describe('dirty chunks', () => {
       expect(sorted(dirtyChunks(before, changed(i, j, field)))).toEqual([...new Set(near.map(([x, z]) => chunkOf(x!, z!)))].sort());
     },
   );
+
+  test('the chunks around changed cells: the same rule, for any cells', () => {
+    const [last, inner] = [TERRAIN_CHUNK - 1, TERRAIN_CHUNK + 10];
+    expect(sorted(chunksAround([inner * size + inner, last * size + TERRAIN_CHUNK], size, size))).toEqual(['0,0', '0,1', '1,1']);
+    expect(chunksAround([], size, size)).toEqual([]);
+  });
 
   test('a view with the same Terrain memory dirties nothing, whatever it sees', () => {
     const seeingAll = { ...before, visible: before.visible.slice().fill(1) };

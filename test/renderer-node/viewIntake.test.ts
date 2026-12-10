@@ -5,7 +5,7 @@ import { CONVERSION_TWEEN_MS, type Rgb, factionColours } from '../../src/rendere
 import { CORPSE_DRAIN_MS, CORPSE_MS, CORPSE_SINK_MS, CORPSE_WAIT_MS } from '../../src/renderer/corpse';
 import { HOP_FINISH_RATE, HOP_K, HOP_MAX, HOP_MIN, HOP_STRIDE } from '../../src/renderer/motion';
 import { Motion, type UnitTypeVisual } from '../../src/renderer/unitVisual';
-import { type ViewIntake, createViewIntake } from '../../src/renderer/viewIntake';
+import { MORPH_TWEEN_MS, type ViewIntake, createViewIntake } from '../../src/renderer/viewIntake';
 import { SUB_UNITS, position } from '../../src/sim/coords';
 import { TICK_MS } from '../../src/sim/match';
 import { HEADING_STEPS } from '../../src/sim/unit';
@@ -66,7 +66,7 @@ describe('view intake', () => {
     i.receive(seen([viewUnit({ position: position(1500, 2250), heading: 300, health: 30, factionId: 2 })]), 1000);
     for (const now of [1000, 1000 + TICK_MS / 2, 1000 + TICK_MS]) {
       expect(i.drawnAt(now)).toEqual([
-        { id: 1, typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25, tiltX: 0, tiltZ: 0, sink: 0 },
+        { id: 1, typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25, tiltX: 0, tiltZ: 0, sink: 0, morph: null },
       ]);
     }
   });
@@ -207,6 +207,81 @@ describe('Conversion blend', () => {
     for (const now of [2 * TICK_MS, 2 * TICK_MS + CONVERSION_TWEEN_MS / 2, 2 * TICK_MS + CONVERSION_TWEEN_MS]) {
       expect(i.drawnAt(now).map((u) => u.colour), `at ${now}`).toEqual([colourOf(2), colourOf(0)]);
     }
+  });
+});
+
+describe('Morph', () => {
+  const morphTypes = { Small: fixtureType('Small', { collisionRadius: 100 }), Big: fixtureType('Big', { collisionRadius: 450 }), Mid: fixtureType('Mid', { collisionRadius: 250 }) };
+  const morphIntake = () =>
+    createViewIntake(morphTypes, { Small: visual('Small', Motion.Hop), Big: visual('Big', Motion.Hop), Mid: visual('Mid', Motion.Roll) }, colourOf);
+  const scaleOf = (typeId: keyof typeof morphTypes) => morphTypes[typeId].collisionRadius / SUB_UNITS;
+  const drawn = (i: ViewIntake, now: number, id = 1) => i.drawnAt(now).find((u) => u.id === id)!;
+
+  test('T35.12 on a morph the drawn scale tweens from the old to the new collisionRadius / 1000 over MORPH_TWEEN_MS, hitting both ends exactly', () => {
+    const i = morphIntake();
+    const both = (typeId: string) => [viewUnit({ id: 1, typeId }), viewUnit({ id: 2, typeId: 'Small' })];
+    i.receive(seen(both('Small')), 0);
+    i.receive(seen(both('Big')), TICK_MS);
+    expect(drawn(i, TICK_MS), 'as it morphs').toMatchObject({ typeId: 'Big', scale: scaleOf('Small'), morph: { fromTypeId: 'Small', share: 0 } });
+    // Views keep coming during the tween: a typeId already seen doesn't restart it.
+    let last = { scale: scaleOf('Small'), share: 0 };
+    for (let now = TICK_MS + 10; now < TICK_MS + MORPH_TWEEN_MS; now += 10) {
+      if (now % TICK_MS === 0) i.receive(seen(both('Big')), now);
+      const { scale, morph } = drawn(i, now);
+      expect(scale, `at ${now}`).toBeGreaterThan(last.scale);
+      expect(scale, `at ${now}`).toBeLessThan(scaleOf('Big'));
+      expect(morph!.fromTypeId).toBe('Small');
+      expect(morph!.share, `at ${now}`).toBeGreaterThan(last.share);
+      expect(morph!.share, `at ${now}`).toBeLessThan(1);
+      last = { scale, share: morph!.share };
+      expect(drawn(i, now, 2), 'the other unit').toMatchObject({ scale: scaleOf('Small'), morph: null });
+    }
+    for (const now of [TICK_MS + MORPH_TWEEN_MS, TICK_MS + 3 * MORPH_TWEEN_MS]) {
+      expect(drawn(i, now), `at ${now}`).toMatchObject({ typeId: 'Big', scale: scaleOf('Big'), morph: null });
+    }
+  });
+
+  test('T35.12 a second morph mid-tween restarts from the scale shown, cross-fading from the type it was morphing into', () => {
+    const i = morphIntake();
+    i.receive(seen([viewUnit({ typeId: 'Small' })]), 0);
+    i.receive(seen([viewUnit({ typeId: 'Big' })]), TICK_MS);
+    const again = TICK_MS + MORPH_TWEEN_MS / 2;
+    const shown = drawn(i, again).scale;
+    expect(shown).toBeGreaterThan(scaleOf('Small'));
+    expect(shown).toBeLessThan(scaleOf('Big'));
+    i.receive(seen([viewUnit({ typeId: 'Mid' })]), again);
+    expect(drawn(i, again), 'no jump').toMatchObject({ typeId: 'Mid', scale: shown, morph: { fromTypeId: 'Big', share: 0 } });
+    for (const s of [0.25, 0.5, 0.75]) {
+      const { scale } = drawn(i, again + s * MORPH_TWEEN_MS);
+      expect(scale, `${s} of the new tween`).toBeLessThan(shown);
+      expect(scale, `${s} of the new tween`).toBeGreaterThan(scaleOf('Mid'));
+    }
+    expect(drawn(i, again + MORPH_TWEEN_MS)).toMatchObject({ scale: scaleOf('Mid'), morph: null });
+  });
+
+  test('T35.13 a unit drawn for the first time mid-morph, new or out of fog, shows its current type and scale with no tween', () => {
+    const i = morphIntake();
+    i.receive(seen([viewUnit({ id: 1, typeId: 'Small' })]), 0);
+    i.receive(seen([]), TICK_MS);
+    // Unit 1 morphed in fog, unit 2 is new.
+    i.receive(seen([viewUnit({ id: 1, typeId: 'Big' }), viewUnit({ id: 2, typeId: 'Mid' })]), 2 * TICK_MS);
+    for (const now of [2 * TICK_MS, 2 * TICK_MS + MORPH_TWEEN_MS / 2, 2 * TICK_MS + MORPH_TWEEN_MS]) {
+      expect(i.drawnAt(now).map(({ typeId, scale, morph }) => ({ typeId, scale, morph })), `at ${now}`).toEqual([
+        { typeId: 'Big', scale: scaleOf('Big'), morph: null },
+        { typeId: 'Mid', scale: scaleOf('Mid'), morph: null },
+      ]);
+    }
+  });
+
+  test('a unit dying mid-morph goes on with its tween as a Corpse', () => {
+    const i = morphIntake();
+    i.receive(seen([viewUnit({ typeId: 'Small' })]), 0);
+    i.receive(seen([viewUnit({ typeId: 'Big' })]), TICK_MS);
+    i.receive(seen([], [viewUnit({ typeId: 'Big', health: 0 })]), 2 * TICK_MS);
+    const mid = drawn(i, 2 * TICK_MS + 10);
+    expect(mid.scale).toBeGreaterThan(scaleOf('Small'));
+    expect(mid.morph?.fromTypeId).toBe('Small');
+    expect(drawn(i, TICK_MS + MORPH_TWEEN_MS)).toMatchObject({ scale: scaleOf('Big'), morph: null });
   });
 });
 

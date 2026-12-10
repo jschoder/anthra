@@ -27,6 +27,11 @@ export interface DrawnUnit {
   readonly tiltZ: number;
   /** How far through its sink a Corpse is, in [0, 1] ([40]): its shell greys out to the lit floor and fades, its shadow with it. 0 for a living unit. */
   readonly sink: number;
+  /**
+   * Mid-Morph ([35]): the type it morphs from, whose mesh dither-fades out as this type's fades in at the same
+   * scale, and how far the cross-fade is, in [0, 1). null otherwise.
+   */
+  readonly morph: { readonly fromTypeId: string; readonly share: number } | null;
 }
 
 /** Floats per instance in the thin-instance matrix buffer. */
@@ -37,6 +42,8 @@ export const INSTANCE_DATA_STRIDE = 4;
 export const INSTANCE_TILT_STRIDE = 2;
 /** Floats per instance in the `unitSink` buffer: a Corpse's sink. */
 export const INSTANCE_SINK_STRIDE = 1;
+/** Floats per instance in the `unitDither` buffer: the part [lo, hi) of the 0–1 dither pattern the instance keeps. */
+export const INSTANCE_DITHER_STRIDE = 2;
 
 /** A view unit at rest, as drawn. Its colour comes from its current `factionId` through the table ([24]). */
 export function drawnUnit(unit: ObservableUnit, type: UnitType, colourOf: FactionColours): DrawnUnit {
@@ -53,15 +60,27 @@ export function drawnUnit(unit: ObservableUnit, type: UnitType, colourOf: Factio
     tiltX: 0,
     tiltZ: 0,
     sink: 0,
+    morph: null,
   };
 }
 
 /**
- * Writes `unit` into slot `k` of the thin-instance buffers. The matrix is Babylon's layout (row
- * vectors, translation last): scale, then a turn about Y that takes the mesh front (+X) toward +Z as
- * Heading grows, then the move to the unit's place.
+ * Writes `unit` into slot `k` of the thin-instance buffers: as its own type's mesh, or, `fadingOut` mid-Morph, as
+ * the mesh of the type it morphs from. The matrix is Babylon's layout (row vectors, translation last): scale, then
+ * a turn about Y that takes the mesh front (+X) toward +Z as Heading grows, then the move to the unit's place.
+ * Mid-Morph the new mesh keeps the dither pattern's first `share` and the old one the rest, so that each pixel
+ * shows one of them ([35]).
  */
-export function writeInstance(unit: DrawnUnit, matrices: Float32Array, data: Float32Array, tilts: Float32Array, sinks: Float32Array, k: number): void {
+export function writeInstance(
+  unit: DrawnUnit,
+  fadingOut: boolean,
+  matrices: Float32Array,
+  data: Float32Array,
+  tilts: Float32Array,
+  sinks: Float32Array,
+  dithers: Float32Array,
+  k: number,
+): void {
   const angle = (unit.heading * 2 * Math.PI) / HEADING_STEPS;
   const c = Math.cos(angle) * unit.scale;
   const s = Math.sin(angle) * unit.scale;
@@ -74,4 +93,6 @@ export function writeInstance(unit: DrawnUnit, matrices: Float32Array, data: Flo
   data.set([...unit.colour, unit.fill], k * INSTANCE_DATA_STRIDE);
   tilts.set([unit.tiltX, unit.tiltZ], k * INSTANCE_TILT_STRIDE);
   sinks[k * INSTANCE_SINK_STRIDE] = unit.sink;
+  const share = unit.morph?.share ?? 1;
+  dithers.set(fadingOut ? [share, 1] : [0, share], k * INSTANCE_DITHER_STRIDE);
 }

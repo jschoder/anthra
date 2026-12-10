@@ -12,6 +12,9 @@ import { type MotionState, hopHeight, restingAt, stepMotion } from './motion';
 import type { RendererView } from './rendererView';
 import type { UnitTypeVisualRegistry } from './unitVisual';
 
+/** On a Morph a unit's scale tweens from the old type's to the new one's over this, in wall-clock ms, as its meshes cross-fade ([35]). Tuning. */
+export const MORPH_TWEEN_MS = 500;
+
 export interface ViewIntake {
   /**
    * Takes the newest view's units and deaths, which arrived at wall-clock `now` (ms). Each view is one Tick. A unit
@@ -27,13 +30,14 @@ export interface ViewIntake {
 
 /**
  * Per-unit Renderer state ([30]): the unit in the earlier and in the later of the last two views (a Corpse's
- * deaths entry stays the later), its Hop and Slosh, its colour, and its Corpse once it died in sight.
+ * deaths entry stays the later), its Hop and Slosh, its colour, its scale, and its Corpse once it died in sight.
  */
 interface RendererUnitState {
   from: ObservableUnit;
   to: ObservableUnit;
   motionState: MotionState;
   blend: Blend;
+  morph: Morph;
   corpse?: Corpse;
 }
 
@@ -43,6 +47,20 @@ interface Blend {
   readonly factionId: FactionId;
   readonly since: number;
 }
+
+/**
+ * A Morph tween ([35]): from the scale shown when it started, at wall-clock `since`, to `typeId`'s. Meanwhile
+ * `fromTypeId`'s mesh, the type it was drawn as until then, dither-fades out.
+ */
+interface Morph {
+  readonly fromScale: number;
+  readonly fromTypeId: string;
+  readonly typeId: string;
+  readonly since: number;
+}
+
+/** `from` to `to` at `s`: exactly `from` at 0 and exactly `to` at 1, whatever the two are. */
+const mix = (from: number, to: number, s: number) => from * (1 - s) + to * s;
 
 /** A unit that died in sight ([40]). */
 interface Corpse {
@@ -67,7 +85,9 @@ function headingBetween(from: number, to: number, t: number): number {
  * The Renderer's intake of views ([30]): draws one Tick behind, moving each unit from the earlier of
  * the last two views to the later over one Tick of wall-clock time. On that path it hops or rolls as its
  * visual's `motion` says, and its fill line sloshes ([39]). On Conversion its colour blends to the new
- * Faction colour over CONVERSION_TWEEN_MS of wall-clock time ([24]). Everything else is drawn as the newest view has it.
+ * Faction colour over CONVERSION_TWEEN_MS of wall-clock time ([24]). On a Morph its scale tweens to the new type's
+ * over MORPH_TWEEN_MS of wall-clock time, its old type's mesh cross-fading into the new one's ([35]). Everything
+ * else is drawn as the newest view has it.
  *
  * A unit that dies in sight is drawn on as a Corpse, timed in Ticks drawn ([40]): it reaches its deaths entry's
  * Position like a living unit, then drains, waits and sinks, holding the hop and Slosh it died with.
@@ -80,6 +100,11 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeV
     const to = colourOf(factionId);
     return from.map((c, k) => c * (1 - s) + to[k]! * s) as unknown as Rgb;
   };
+  const scaleOf = (typeId: string) => unitTypes[typeId]!.collisionRadius / SUB_UNITS;
+  /** How far `morph` is at wall-clock `now`, 0 to 1. */
+  const shareAt = ({ since }: Morph, now: number) => Math.min(1, (now - since) / MORPH_TWEEN_MS);
+  /** The scale `morph` shows at wall-clock `now`: exactly its end scale once it is over. */
+  const scaleAt = (morph: Morph, now: number) => mix(morph.fromScale, scaleOf(morph.typeId), shareAt(morph, now));
   /** When the newest view arrived. */
   let arrived = 0;
   /** The newest view's Tick, counted in views from the first, 0. */
@@ -102,12 +127,15 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeV
         state.to = unit;
         // Seen in a new faction: blend to its colour from the one shown.
         if (unit.factionId !== state.blend.factionId) state.blend = { from: colourAt(state.blend, now), factionId: unit.factionId, since: now };
+        // Seen as a new type: tween to its scale from the one shown, cross-fading from the type it was drawn as.
+        if (unit.typeId !== state.morph.typeId) state.morph = { fromScale: scaleAt(state.morph, now), fromTypeId: state.morph.typeId, typeId: unit.typeId, since: now };
       }
       for (const unit of units) {
         if (states.has(unit.id)) continue;
-        // Drawn for the first time: its current colour, no blend.
+        // Drawn for the first time: its current colour and scale, no blend and no tween.
         const blend = { from: colourOf(unit.factionId), factionId: unit.factionId, since: -Infinity };
-        states.set(unit.id, { from: unit, to: unit, motionState: restingAt(unit.position.x / SUB_UNITS, unit.position.z / SUB_UNITS, now), blend });
+        const morph = { fromScale: scaleOf(unit.typeId), fromTypeId: unit.typeId, typeId: unit.typeId, since: -Infinity };
+        states.set(unit.id, { from: unit, to: unit, motionState: restingAt(unit.position.x / SUB_UNITS, unit.position.z / SUB_UNITS, now), blend, morph });
       }
       arrived = now;
     },
@@ -116,7 +144,7 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeV
       const t = Math.min(1, (now - arrived) / TICK_MS);
       const drawnTick = tick - 1 + t;
       const drawn: DrawnUnit[] = [];
-      for (const [id, { from, to, motionState, blend, corpse }] of states) {
+      for (const [id, { from, to, motionState, blend, morph, corpse }] of states) {
         const age = corpse ? (drawnTick - corpse.deathTick) * TICK_MS : 0;
         if (age >= CORPSE_MS) {
           states.delete(id);
@@ -124,12 +152,15 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeV
         }
         const type = unitTypes[to.typeId]!;
         const height = hopHeight(type.weight, visuals[to.typeId]!.motion);
+        const share = shareAt(morph, now);
         const unit = {
           ...drawnUnit(to, type, colourOf),
           x: lerp(from.position.x, to.position.x, t) / SUB_UNITS,
           z: lerp(from.position.z, to.position.z, t) / SUB_UNITS,
           heading: headingBetween(from.heading, to.heading, t),
           colour: colourAt(blend, now),
+          scale: scaleAt(morph, now),
+          morph: share < 1 ? { fromTypeId: morph.fromTypeId, share } : null,
         };
         if (!corpse) {
           drawn.push({ ...unit, ...stepMotion(motionState, unit, now, height) });

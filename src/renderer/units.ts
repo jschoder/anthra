@@ -5,7 +5,7 @@ import { CORPSE_GREYED } from './corpse';
 import { litFromAbove } from './scene';
 import { keyLightDirection } from './sun';
 import { FLOOR_COLOUR } from './terrainMesh';
-import { type DrawnUnit, INSTANCE_DATA_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_SINK_STRIDE, INSTANCE_TILT_STRIDE, writeInstance } from './drawnUnit';
+import { type DrawnUnit, INSTANCE_DATA_STRIDE, INSTANCE_DITHER_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_SINK_STRIDE, INSTANCE_TILT_STRIDE, writeInstance } from './drawnUnit';
 import type { UnitTypeVisual, UnitTypeVisualRegistry } from './unitVisual';
 
 // The unit look chosen in the tea-light-fill prototype ([27]).
@@ -42,6 +42,7 @@ attribute vec3 normal;
 attribute vec4 unitData;
 attribute vec2 unitTilt;
 attribute float unitSink;
+attribute vec2 unitDither;
 #include<instancesDeclaration>
 uniform mat4 viewProjection;
 uniform float meshHeight;
@@ -52,6 +53,7 @@ varying vec4 vUnit;
 varying vec2 vTilt;
 varying vec3 vSurfaceW;
 varying float vSink;
+varying vec2 vDither;
 void main(void) {
 #include<instancesVertex>
   vec4 worldPosition = finalWorld * vec4(position, 1.0);
@@ -61,6 +63,7 @@ void main(void) {
   vUnit = unitData;
   vTilt = unitTilt;
   vSink = unitSink;
+  vDither = unitDither;
   // The fill surface's normal: that of the plane y / meshHeight = fill + dot(tilt, xz), the Slosh
   vSurfaceW = normalize(mat3(finalWorld) * vec3(-meshHeight * unitTilt.x, 1.0, -meshHeight * unitTilt.y));
   gl_Position = viewProjection * worldPosition;
@@ -80,9 +83,8 @@ varying vec4 vUnit;
 varying vec2 vTilt;
 varying vec3 vSurfaceW;
 varying float vSink;
-#ifdef SM_FLOAT
+varying vec2 vDither;
 #include<bayerDitherFunctions>
-#endif
 const vec3 EMPTY = ${glslRgb(rgbOf(EMPTY_COLOUR))} * ${glsl(EMPTY_BRIGHTNESS)};
 const vec3 LIT_FLOOR = ${glslRgb([LIT_FLOOR.r, LIT_FLOOR.g, LIT_FLOOR.b])};
 const float EMPTY_OPACITY = ${glsl(EMPTY_OPACITY)};
@@ -97,10 +99,14 @@ vec3 shade(vec3 n, vec3 base) {
 }
 
 void main(void) {
+  // Mid-Morph the old and the new mesh keep complementary parts of one dither pattern ([35]), so that each
+  // pixel shows one of them and both stay in the unsorted groups. The shadow cross-fades the same way
+  float dither = bayerDither8(floor(mod(gl_FragCoord.xy, 8.0))) / 64.0;
+  if (dither < vDither.x || dither >= vDither.y) discard;
 #ifdef SM_FLOAT
   // The sun's shadow map, through the ShadowDepthWrapper: the full silhouette at every fill. A sinking
   // Corpse's fades out with its shell, dithered as Babylon's soft transparent shadows are
-  if (bayerDither8(floor(mod(gl_FragCoord.xy, 8.0))) / 64.0 >= 1.0 - vSink) discard;
+  if (dither >= 1.0 - vSink) discard;
 #define SHADOWDEPTH_FRAGMENT
 #endif
   // Height measured from the tilted fill plane (the Slosh), so that the fill line is where h = fill
@@ -184,16 +190,23 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
       m.setVector3('keyLightW', key);
     }
   });
-  const buffers = new Map([...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0), tilts: new Float32Array(0), sinks: new Float32Array(0) }]));
+  const buffers = new Map(
+    [...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0), tilts: new Float32Array(0), sinks: new Float32Array(0), dithers: new Float32Array(0) }]),
+  );
   return {
     groups,
     casters: [...groups.values()].map((g) => g.mesh),
     draw(units) {
-      const byType = new Map<string, DrawnUnit[]>([...groups.keys()].map((id) => [id, []]));
+      // Mid-Morph a unit is drawn twice: in its new type's groups, and fading out in its old type's.
+      const byType = new Map<string, { unit: DrawnUnit; fadingOut: boolean }[]>([...groups.keys()].map((id) => [id, []]));
+      const add = (typeId: string, unit: DrawnUnit, fadingOut: boolean) => {
+        const list = byType.get(typeId);
+        if (!list) throw new Error(missingVisual(typeId));
+        list.push({ unit, fadingOut });
+      };
       for (const unit of units) {
-        const list = byType.get(unit.typeId);
-        if (!list) throw new Error(missingVisual(unit.typeId));
-        list.push(unit);
+        add(unit.typeId, unit, false);
+        if (unit.morph) add(unit.morph.fromTypeId, unit, true);
       }
       for (const [id, list] of byType) {
         const { mesh } = groups.get(id)!;
@@ -207,17 +220,20 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
           b.data = new Float32Array(b.capacity * INSTANCE_DATA_STRIDE);
           b.tilts = new Float32Array(b.capacity * INSTANCE_TILT_STRIDE);
           b.sinks = new Float32Array(b.capacity * INSTANCE_SINK_STRIDE);
+          b.dithers = new Float32Array(b.capacity * INSTANCE_DITHER_STRIDE);
           mesh.thinInstanceSetBuffer('matrix', b.matrices, INSTANCE_MATRIX_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitData', b.data, INSTANCE_DATA_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitTilt', b.tilts, INSTANCE_TILT_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitSink', b.sinks, INSTANCE_SINK_STRIDE, false);
+          mesh.thinInstanceSetBuffer('unitDither', b.dithers, INSTANCE_DITHER_STRIDE, false);
         }
-        list.forEach((unit, k) => writeInstance(unit, b.matrices, b.data, b.tilts, b.sinks, k));
+        list.forEach(({ unit, fadingOut }, k) => writeInstance(unit, fadingOut, b.matrices, b.data, b.tilts, b.sinks, b.dithers, k));
         mesh.thinInstanceCount = list.length;
         mesh.thinInstanceBufferUpdated('matrix');
         mesh.thinInstanceBufferUpdated('unitData');
         mesh.thinInstanceBufferUpdated('unitTilt');
         mesh.thinInstanceBufferUpdated('unitSink');
+        mesh.thinInstanceBufferUpdated('unitDither');
       }
     },
   };
@@ -262,7 +278,7 @@ function unitMaterial(scene: Scene, name: string, meshHeight: number, seeThrough
     scene,
     { vertexSource: VERTEX, fragmentSource: FRAGMENT },
     {
-      attributes: ['position', 'normal', 'unitData', 'unitTilt', 'unitSink'],
+      attributes: ['position', 'normal', 'unitData', 'unitTilt', 'unitSink', 'unitDither'],
       uniforms: ['world', 'viewProjection', 'meshHeight', 'keyLightW', 'viewDirW', 'screenRightW'],
       defines: seeThrough ? ['SEE_THROUGH'] : [],
       needAlphaBlending: seeThrough,

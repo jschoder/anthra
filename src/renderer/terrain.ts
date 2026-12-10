@@ -48,13 +48,24 @@ export interface ChunkIndex {
  * block faces look at that cell.
  */
 export function dirtyChunks(prev: Pick<RendererView, 'memory'>, next: Pick<RendererView, 'bounds' | 'memory'>): ChunkIndex[] {
-  const { width, depth } = next.bounds;
+  const changed: number[] = [];
+  const onChange = (k: number) => changed.push(k);
+  forEachChange(prev.memory.heights, next.memory.heights, onChange);
+  forEachChange(prev.memory.explored, next.memory.explored, onChange);
+  return chunksAround(changed, next.bounds.width, next.bounds.depth);
+}
+
+/**
+ * The chunks to rebuild when cells `ks` (index `i * depth + j`) of a `width` × `depth` map change: each one
+ * holding such a cell, and, for a cell on a chunk border, the chunk across it, whose block faces look at that cell.
+ */
+export function chunksAround(ks: Iterable<number>, width: number, depth: number): ChunkIndex[] {
   const [nx, nz] = [Math.ceil(width / TERRAIN_CHUNK), Math.ceil(depth / TERRAIN_CHUNK)];
   const dirty = new Map<number, ChunkIndex>();
   const mark = (cx: number, cz: number) => {
     if (cx >= 0 && cz >= 0 && cx < nx && cz < nz && !dirty.has(cx * nz + cz)) dirty.set(cx * nz + cz, { cx, cz });
   };
-  const onChange = (k: number) => {
+  for (const k of ks) {
     const i = Math.floor(k / depth);
     const j = k - i * depth;
     const cx = Math.floor(i / TERRAIN_CHUNK);
@@ -64,9 +75,7 @@ export function dirtyChunks(prev: Pick<RendererView, 'memory'>, next: Pick<Rende
     if (i % TERRAIN_CHUNK === TERRAIN_CHUNK - 1) mark(cx + 1, cz);
     if (j % TERRAIN_CHUNK === 0) mark(cx, cz - 1);
     if (j % TERRAIN_CHUNK === TERRAIN_CHUNK - 1) mark(cx, cz + 1);
-  };
-  forEachChange(prev.memory.heights, next.memory.heights, onChange);
-  forEachChange(prev.memory.explored, next.memory.explored, onChange);
+  }
   return [...dirty.values()];
 }
 
@@ -156,6 +165,24 @@ export function chunkGeometry(
     }
   }
   return { floor: floor.build(), block: block.build() };
+}
+
+/**
+ * Blocks rising or sinking ([48]), each drawn on its own: a block top at `top` over Cell (i, j), and a side face
+ * toward every neighbour, from `top − BLOCK_HEIGHT` up. Below Y = 0 the terrain shader discards them. Where a
+ * neighbour has a block, its own face toward the moving cell lies on the same plane, facing the other way.
+ */
+export function movingBlockGeometry(blocks: Iterable<{ readonly i: number; readonly j: number; readonly top: number }>): QuadGeometry {
+  const block = createQuadBuilder();
+  for (const { i, j, top: h } of blocks) {
+    const b = h - BLOCK_HEIGHT;
+    block.add([i, h, j], [i + 1, h, j], [i + 1, h, j + 1], [i, h, j + 1], [0, 1, 0]);
+    block.add([i, b, j], [i, b, j + 1], [i, h, j + 1], [i, h, j], [-1, 0, 0]);
+    block.add([i + 1, b, j], [i + 1, b, j + 1], [i + 1, h, j + 1], [i + 1, h, j], [1, 0, 0]);
+    block.add([i, b, j], [i + 1, b, j], [i + 1, h, j], [i, h, j], [0, 0, -1]);
+    block.add([i, b, j + 1], [i + 1, b, j + 1], [i + 1, h, j + 1], [i, h, j + 1], [0, 0, 1]);
+  }
+  return block.build();
 }
 
 /** The void around the map: a flat ring at BLOCK_HEIGHT, VOID_FRAME cells wide. */

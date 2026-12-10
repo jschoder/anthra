@@ -144,6 +144,7 @@ const unitAt = (typeId: string, x: number, z: number, fields: Partial<DrawnUnit>
   tiltX: 0,
   tiltZ: 0,
   sink: 0,
+  morph: null,
   ...fields,
 });
 
@@ -419,6 +420,38 @@ describe('unit fill rendering in Chromium', () => {
         }
       }
     }
+  });
+
+  test('mid-Morph the old and the new mesh cross-fade by dither: each pixel shows one of them, never both, and at the ends only the one', async () => {
+    for (const [from, to] of [
+      [FixtureShape.Cube, FixtureShape.Ball],
+      [FixtureShape.D20, FixtureShape.Pyramid],
+    ] as const) {
+      const s = stage({ shadows: false });
+      const unit = unitAt(to, 3.5, 3.5, { fill: 0.4 });
+      const alone = { old: (await s.shot([{ ...unit, typeId: from }])).pixels, new: (await s.shot([unit])).pixels };
+      const morphing = async (share: number) => (await s.shot([{ ...unit, morph: { fromTypeId: from, share } }])).pixels;
+      expect(differing(alone.old, alone.new).length, `${from} and ${to} look apart`).toBeGreaterThan(500);
+      expect(differing(await morphing(0), alone.old), `${from} → ${to} at 0`).toEqual([]);
+      const mid = await morphing(0.5);
+      const neither = allPixels().filter((k) => !same(pixelAt(mid, k), pixelAt(alone.old, k)) && !same(pixelAt(mid, k), pixelAt(alone.new, k)));
+      expect(neither, `${from} → ${to} half way: pixels showing neither mesh alone`).toEqual([]);
+      const apart = differing(alone.old, alone.new);
+      const asOld = apart.filter((k) => same(pixelAt(mid, k), pixelAt(alone.old, k))).length;
+      expect(asOld / apart.length, `${from} → ${to} half way: share shown as the old mesh`).toBeGreaterThan(0.3);
+      expect(asOld / apart.length, `${from} → ${to} half way: share shown as the old mesh`).toBeLessThan(0.7);
+      // Just short of its end, the cross-fade keeps one 64th of the pattern for the old mesh.
+      expect(differing(await morphing(63 / 64), alone.new).length, `${from} → ${to} near the end`).toBeGreaterThan(0);
+      expect(differing(await morphing(1), alone.new), `${from} → ${to} at 1`).toEqual([]);
+    }
+  });
+
+  test('mid-Morph the shadow cross-fades too: the old mesh casts it at 0, the new one at 1', async () => {
+    const s = stage();
+    const unit = unitAt(FixtureShape.Ball, 3.5, 3.5, { fill: 1, scale: 0.3 });
+    const morphing = (share: number) => s.shot([{ ...unit, morph: { fromTypeId: FixtureShape.Cube, share } }]);
+    expect(differing((await morphing(0)).pixels, (await s.shot([{ ...unit, typeId: FixtureShape.Cube }])).pixels)).toEqual([]);
+    expect(differing((await morphing(1)).pixels, (await s.shot([unit])).pixels)).toEqual([]);
   });
 
   test('CORPSE_GREYED through its sink a Corpse has greyed out to the lit floor: over a visible, unshadowed floor its shell no longer shows', async () => {

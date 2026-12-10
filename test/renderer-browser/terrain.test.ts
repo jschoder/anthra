@@ -1,4 +1,4 @@
-import { Color3, Engine, Matrix, RawTexture, Vector3 } from '@babylonjs/core';
+import { Color3, Engine, Matrix, type Mesh, RawTexture, Vector3, VertexBuffer } from '@babylonjs/core';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene';
 import { type CameraState, groundAxes, panBounds } from '../../src/renderer/camera';
@@ -6,6 +6,8 @@ import { FOG_FADE_MS } from '../../src/renderer/fog';
 import { groundOnScreen } from '../../src/renderer/renderer';
 import { BLOCK_HEIGHT, TERRAIN_CHUNK } from '../../src/renderer/terrain';
 import { createTerrain } from '../../src/renderer/terrainMesh';
+import { TERRAIN_TWEEN_MS } from '../../src/renderer/terrainTween';
+import { TICK_MS } from '../../src/sim/match';
 import { rendererViewOf } from '../fixtures/rendererView';
 
 const [W, H] = [400, 300];
@@ -61,6 +63,46 @@ function withTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
 
 const closeTo = (a: number[], b: number[], tolerance = 2) => a.every((c, k) => Math.abs(c - b[k]!) <= tolerance);
 const VOID_RGB = Color3.FromHexString(VOID_COLOUR).asArray().map((c) => Math.round(c * 255));
+
+/**
+ * The Tick terrain changes in: late enough that the first view has faded in. Each view restarts the fade from the
+ * shade shown, so with a view per Tick it only nears its end geometrically: 40 fade times is well past its last step.
+ */
+const CHANGE = Math.ceil((40 * FOG_FADE_MS) / TICK_MS);
+/** Views arrive on time, so the Tick drawn at wall-clock `now` is now / TICK_MS − 1: a change's tween is `age` ms in at this time. */
+const tweenAt = (age: number) => (CHANGE + 1) * TICK_MS + age;
+
+/**
+ * `stage(before)`, then fed a view per Tick as wall-clock time passes: `before` until Tick CHANGE, `after` from
+ * then on. `frame(now)` renders at `now`.
+ */
+function changing(before: string[], after: string[], camera: Partial<CameraState> = {}) {
+  const s = stage(before, camera);
+  let next = 1;
+  const frame = (now: number) => {
+    for (; next * TICK_MS <= now; next++) s.terrain.receive(rendererViewOf(next < CHANGE ? before : after), next * TICK_MS);
+    return s.frame(now);
+  };
+  return { ...s, frame };
+}
+
+/** The block top of the one moving block `s` draws. */
+const topOfMoving = (s: { terrain: { meshes: readonly Mesh[] } }) => {
+  const moving = s.terrain.meshes.filter((m) => m.name.startsWith('moving') && m.isEnabled());
+  expect(moving).toHaveLength(1);
+  return Math.max(...[...moving[0]!.getVerticesData(VertexBuffer.PositionKind)!].filter((_, k) => k % 3 === 1));
+};
+
+/**
+ * How many pixels two renders differ at by more than rounding, not counting lines one pixel wide: a pixel counts
+ * if the pixels right of it and below it differ too.
+ */
+const differing = (a: Uint8Array, b: Uint8Array) => {
+  const differs = (p: number) => !closeTo([a[4 * p]!, a[4 * p + 1]!, a[4 * p + 2]!], [b[4 * p]!, b[4 * p + 1]!, b[4 * p + 2]!]);
+  let count = 0;
+  for (let p = 0; p < W * (H - 1); p++) if (p % W < W - 1 && differs(p) && differs(p + 1) && differs(p + W)) count++;
+  return count;
+};
 
 describe('terrain in Chromium', () => {
   test('T41.10 every terrain material compiles (WebGL2, SwiftShader)', async () => {
@@ -156,6 +198,51 @@ describe('terrain in Chromium', () => {
     const { at } = await render(['....', '....', '....']);
     expect(closeTo(at(5, BLOCK_HEIGHT, 2), VOID_RGB, 1)).toBe(true); // on the void frame
     expect(closeTo(at(1.5, 0, 1.5), VOID_RGB)).toBe(false); // floor
+  });
+
+  test('T48.7 a block seen sinking or rising is drawn as the old terrain when its tween starts, part-way through it, and as the new terrain at its end', async () => {
+    // Column X = 2: the changing cell at Z = 2, a block that stays beside it at Z = 3, whose face toward it shows.
+    const [block, floor] = [['.....', '.....', '..##.', '.....', '.....'], ['.....', '.....', '...#.', '.....', '.....']];
+    const camera = { target: { x: 2.5, z: 2.5 }, cellsVisible: 5 };
+    for (const [before, after] of [[block, floor], [floor, block]] as const) {
+      const name = before === block ? 'sinking' : 'rising';
+      // The old and the new terrain as they stand, fed the same views as wall-clock time passes, so with the same fog.
+      const [s, oldTerrain, newTerrain] = [changing(before, after, camera), changing(before, before, camera), changing(after, after, camera)];
+      const shots = async (age: number) => (await Promise.all([s, oldTerrain, newTerrain].map(async (x) => (await x.frame(tweenAt(age))).pixels))) as [Uint8Array, Uint8Array, Uint8Array];
+      const [start, oldAtStart, newAtStart] = await shots(0);
+      expect(differing(oldAtStart, newAtStart), `${name}: the change shows`).toBeGreaterThan(1000);
+      // Edges may differ by a pixel: the moving block's faces are not the chunk's.
+      expect(differing(start, oldAtStart), `${name}: as it starts`).toBe(0);
+      const [mid, oldAtMid, newAtMid] = await shots(TERRAIN_TWEEN_MS / 2);
+      expect(differing(mid, oldAtMid), `${name}: half way, against the old terrain`).toBeGreaterThan(300);
+      expect(differing(mid, newAtMid), `${name}: half way, against the new terrain`).toBeGreaterThan(300);
+      // Above the moving top, the block beside it shows its face toward it: no hole into the void.
+      const { at } = await s.frame(tweenAt(TERRAIN_TWEEN_MS / 2));
+      const top = topOfMoving(s);
+      expect(top, `${name}: half way`).toBeGreaterThan(0);
+      expect(top, `${name}: half way`).toBeLessThan(BLOCK_HEIGHT);
+      for (const x of [2.25, 2.5, 2.75]) expect(closeTo(at(x, (top + 1) / 2, 3), VOID_RGB), `${name}: the face beside it at X ${x}`).toBe(false);
+      const [end, , newAtEnd] = await shots(TERRAIN_TWEEN_MS);
+      expect(differing(end, newAtEnd), `${name}: at its end`).toBe(0);
+    }
+  });
+
+  test('T48.8 a sinking block at Y = −0.5 next to a void edge draws no pixels below the floor', async () => {
+    // The block at X = 3, Z = 3, everything toward the camera from it unexplored void.
+    const before = ['???....', '???....', '???....', '???#...', '.......', '.......', '.......'];
+    const after = ['???....', '???....', '???....', '???....', '.......', '.......', '.......'];
+    const s = changing(before, after, { target: { x: 3.5, z: 3.5 }, cellsVisible: 4 });
+    const { at } = await s.frame(tweenAt(TERRAIN_TWEEN_MS / 2));
+    const top = topOfMoving(s);
+    const base = top - BLOCK_HEIGHT;
+    expect(base, 'part sunk').toBeLessThan(-0.25);
+    expect(top, 'part sunk').toBeGreaterThan(0.25);
+    expect(closeTo(at(3.5, top, 3.5), VOID_RGB), 'its top is drawn').toBe(false);
+    // Its −Z face, turned toward the camera across the void: drawn above the floor, nothing below it.
+    for (const x of [3.25, 3.5, 3.75]) {
+      expect(closeTo(at(x, top / 2, 3), VOID_RGB), `above the floor at X ${x}`).toBe(false);
+      for (const y of [base / 2, base / 4]) expect(closeTo(at(x, y, 3), VOID_RGB, 1), `below the floor at X ${x}, Y ${y}`).toBe(true);
+    }
   });
 
   for (const facing of [0, 1, 2, 3]) {
