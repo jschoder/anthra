@@ -202,12 +202,12 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
 - [41 - Terrain rendering](issues/41-terrain-rendering-prototype.md) — Answered. Look values were tuned in [prototypes/terrain.html](prototypes/terrain.html) (block height 1.0, `DIM` 0.5, fog fade 600 ms). Maps are expected far beyond 256², so everything scales by chunk and by screen.
   - Every Blocking cell is drawn as one same-height block. Block height is tuned in the prototype (1.0 vs 0.5).
   - A block gets a side face wherever its neighbour has no block drawn, unexplored and off-map included. Faces are per-cell-edge quads with no internal faces, which removes the seams. Floor goes only on explored non-Blocking cells, and everything else is void.
-  - The unit shader discards world Y < 0. That clip, not the floor, hides [40](issues/40-death-visual-sink.md)'s sinking corpse.
+  - The unit shader discards world Y < 0. That clip, not the floor, hides [40](issues/40-death-visual-sink.md)'s sinking corpse. _(No Corpse sinks since [55](issues/55-death-visual-ascend-prototype.md). The clip stays.)_
   - 64×64 chunk meshes. Only dirty chunks are rebuilt, and a border change also dirties the neighbour.
   - Fog: `mix(lit, VOID, k)` with `k` = 1 unexplored / `DIM` explored / 0 visible. Bilinear ±0.5 cell, fading over 600 ms (longer than a tick, so a fading cell continues from the shade it shows when the next tick arrives). One 66×66 texture per chunk (with a border), uploaded only on screen. Amends [30](issues/30-sim-render-module-boundary.md) and [26](issues/26-fog-state-representation.md).
   - The sun shadow map is fitted to the camera view each frame and texel-snapped.
   - "Unexplored", not "hidden" (CONTEXT: **Explored cell** Avoid list updated). Renderer prose uses block / block top / block face / floor, never "wall". Tests T41.1–11.
-- [40 - Death visual](issues/40-death-visual-sink.md) — Answered. A dead unit leaves a **Corpse**, which is Renderer-only, has no body and blocks nothing. The fill drains over 500 ms, then a 1 s wait, then a 1500 ms sink `y = −k²` to below the floor with grey out to lit floor (shadow included). Tuned in [prototypes/terrain.html](prototypes/terrain.html).
+- [40 - Death visual](issues/40-death-visual-sink.md) — Answered. _(Look and timing superseded by [55](issues/55-death-visual-ascend-prototype.md): the Corpse rises instead of sinking.)_ A dead unit leaves a **Corpse**, which is Renderer-only, has no body and blocks nothing. The fill drains over 500 ms, then a 1 s wait, then a 1500 ms sink `y = −k²` to below the floor with grey out to lit floor (shadow included). Tuned in [prototypes/terrain.html](prototypes/terrain.html).
   - Timed in sim time (`(renderTick − deathTick) × tickMs`), so pause and game speed apply. The drain starts at the death tick, from the last fill drawn.
   - Drawn only for units the viewer already had on screen. It keeps drawing if its cell goes into fog.
   - `deaths` stays in the Faction view: it tells "killed" from "left sight".
@@ -245,6 +245,11 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
   - **Only damage is hostile** (dropped from Neutral emitters). There is no engine combat: movement never damages, and Danger radius stays at Sight range.
   - Amends [22](issues/22-behavior-interface.md). Tests T49.1–5. No new CONTEXT terms.
 - [50 - "Make way" behaviour](issues/50-make-way-behaviour.md) — Resolved 2026-12-06. **A Behaviour pattern, with no engine change:** own units already see each other's `path`, `moveIntent` and `UnitState`, so a blocker can step aside, and a unit waiting to morph can announce it in its state. Own faction only in practice. It's **optional per UnitType**, not a contract. No tests, no CONTEXT terms.
+- [55 - Death visual: rising into fog](issues/55-death-visual-ascend-prototype.md) — Answered 2026-12-10, picked in [prototypes/death.html](prototypes/death.html) (variant A of five). The Corpse **rises and dissolves** instead of sinking.
+  - No fill drain: the fill shows 0 from the death on. A 200 ms wait, then a 1600 ms rise of 1.2 cells, `y = h + H·k²`, drifting with a shared 0.25-cell wind.
+  - The body stretches up to 4× its height. 3D noise erodes the shell top first, with no rim. It pales toward mist, with no faction tint, and the shell and its shadow fade over the last 10 %.
+  - Per-Corpse variation (timing, height, stretch, drift, sway, spin, noise) is seeded by the UnitId, so replays match.
+  - Amends [40](issues/40-death-visual-sink.md), [39](issues/39-unit-motion-visual-hop-roll.md), [41](issues/41-terrain-rendering-prototype.md). CONTEXT: **Corpse** updated. Tests T55.1–5. Engine ticket 28.
 
 ## Not yet specified
 
@@ -256,6 +261,7 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
 - **Resolved** by [43](issues/43-doctrine-change-rate.md), kept here as a revisit note: Doctrine change rate limit. Accepted as an AI speed edge for now ([43](issues/43-doctrine-change-rate.md)). Revisit if the prototype shows that AI flip-switching decides matches. Fallback: a cooldown per faction × UnitType. A fixed delay doesn't limit the rate.
 - Doctrine parameter sets, Flag volumes, and the `flagQuota` formula. These are intentionally deferred until after the first prototype ([22](issues/22-behavior-interface.md)). Flag kinds are set by [44](issues/44-flag-look-prototype.md): Attack, Guard, Persuade, Explore. → [54](issues/54-doctrine-params-flag-volumes-quota.md) (deferred until first prototype)
 - Tech-modified `weight` and `collisionRadius`. Tech may later change both (whether radius derives from weight is open). Deferred by [34](issues/34-pathfinding.md). It has to solve growth into overlap ([ADR 0009](docs/adr/0009-units-never-overlap.md)), the `MAX_STEP`, alignment (`alignOk`) and `MAX_RADIUS` bounds over every Tech state, and radius becoming an Observable field (mesh scale, [29](issues/29-mesh-submesh-customization.md)). → [51](issues/51-tech-modified-weight-radius.md) (blocked by 53)
+- Engaging visible enemies away from the Flag (user, 2026-12-10). A unit heads for a visible non-Neutral enemy even when that takes it away from its Flag for a while. This amends [44](issues/44-flag-look-prototype.md)'s "get close, then roam" and T44.4. Open: which types, the range, what ends the chase, and which kinds. → [56](issues/56-engage-visible-enemies.md)
 
 ## Out of scope
 

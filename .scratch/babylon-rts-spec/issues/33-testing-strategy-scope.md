@@ -352,6 +352,11 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T41.10 Every terrain material compiles (WebGL2, SwiftShader).
 - T48.8 A sinking block at Y = −0.5 next to a void edge draws no pixels.
 - T41.11 Seen from above, a unit standing on the floor at fill below 1 shows its fill-surface colour through its empty part, with no floor pixels (no z-fighting with its base face).
+- T55.1 A Corpse shows fill 0 from its death Tick, starts rising after its own wait and is dropped after its own rise, in sim time. The wait lies in `max(0, CORPSE_WAIT_MS ± 200)` and the rise in `CORPSE_RISE_MS × (1 ± 0.2)`.
+- T55.2 A Corpse's per-unit values depend only on its UnitId: the same UnitId gives the same values in every run, and over a range of UnitIds they are not all equal.
+- T55.3 At rise progress k a Corpse's base is at `h + H·k²` (h its hop height at death) and it is drawn `1 + S·k²` times its mesh height, with H and S within their per-unit ranges.
+- T55.4 Mid-rise a Corpse's shell shows eroded holes: it covers fewer pixels than at k = 0 at the same stretch. At its end it draws nothing.
+- T55.5 Mid-rise a Corpse's shadow on the floor lies farther from its death position than at k = 0, and it is fainter. At its end there is none.
 
 ## Out of Scope
 

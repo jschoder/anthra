@@ -1,7 +1,7 @@
 # Death visual: sinking into the ground
 
 Type: grilling
-Status: answered (grilled 2026-12-05)
+Status: answered (grilled 2026-12-05). Look and timing superseded by [55](55-death-visual-ascend-prototype.md) on 2026-12-10.
 
 ## Question
 
@@ -47,3 +47,11 @@ Grilled on 2026-12-05. Everything above stands, with these decisions added.
 ## Out of Scope
 
 - How a Flag anchored to the dying unit disappears: [44](44-flag-look-prototype.md).
+
+## Amended by 55
+
+[55](55-death-visual-ascend-prototype.md), 2026-12-10: the Corpse now **rises and dissolves into the sky** instead of sinking, which replaces the look, the timing and the depth rule above.
+- There's no drain: the fill shows 0 from the death on. Then a wait of 200 ms, then a 1600 ms rise of 1.2 cells, `y = h + H·k²`.
+- While it rises, the body stretches up to 4× its height, and 3D noise erodes the shell top first. The shell pales toward mist and fades over the last 10 %, and its shadow fades with it.
+- Each Corpse varies its timing, height, stretch, drift, sway, spin and noise, seeded by its UnitId.
+- Still standing: sim time, no Corpse for a unit first seen at death, drawing on in fog, the hop and Heading frozen at death (it now rises from `h`), and no body.

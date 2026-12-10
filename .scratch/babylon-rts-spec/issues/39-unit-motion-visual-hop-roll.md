@@ -26,7 +26,7 @@ The prototype's preview hop is a parabolic arc, rising slower toward the top and
 - `Weight` is a fixed per-`UnitType` value in SimCore ([19](19-movement-model.md)). Whether the Renderer may read it (it is not an Observable field of other units) has to be settled with [29](29-mesh-submesh-customization.md) and [37](37-faction-view-observer-view.md). The type is observable, so a per-type visual constant may be enough.
 - Per-unit animation state (hop phase) has to live somewhere in the Renderer: [30](30-sim-render-module-boundary.md). _(Resolved by 30: a Renderer-owned `Map<UnitId, …>`, dropped when the unit leaves the view. A unit coming out of fog starts a fresh hop phase.)_
 - The Renderer draws one tick behind, interpolating `Position` and `Heading` between the last two views ([30](30-sim-render-module-boundary.md)). The hop rides on the interpolated position.
-- A unit that dies mid-hop freezes at its hop height. Its Corpse drains and waits in the air, then sinks from there ([40](40-death-visual-sink.md)).
+- A unit that dies mid-hop freezes at its hop height. Its Corpse drains and waits in the air, then sinks from there ([40](40-death-visual-sink.md)). _(Since [55](55-death-visual-ascend-prototype.md) it rises from there, with no drain.)_
 
 ## Answer
 
@@ -39,7 +39,7 @@ Grilled on 2026-12-05. During the session the user added **Slosh**: the fill lin
 **Height comes from Weight.**
 - A Hop type hops `hopHeight = clamp(HOP_K / weight, HOP_MIN, HOP_MAX)` cells high, with `HOP_MAX = 0.2`. A Roll type's is `0`.
 - `HOP_MIN` makes every hopper visibly hop, however heavy.
-- `HOP_MAX` must stay at or below 0.2. [40](40-death-visual-sink.md)'s mid-hop Corpse relies on it, so that the Y < 0 clip still hides the Corpse at the end of its sink.
+- `HOP_MAX` must stay at or below 0.2. [40](40-death-visual-sink.md)'s mid-hop Corpse relies on it, so that the Y < 0 clip still hides the Corpse at the end of its sink. _(Since [55](55-death-visual-ascend-prototype.md) the Corpse rises, so nothing relies on this any more.)_
 - The Renderer reads `weight` from the `UnitType`, the same way it already reads `collisionRadius` ([29](29-mesh-submesh-customization.md)). It is a fixed per-type constant, and `UnitTypeId` is an Observable field, so this leaks nothing.
 - This is Renderer math in floats, outside determinism.
 

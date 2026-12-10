@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE, throwaway. Death look, ticket 55: the Corpse rises and dissolves into the sky, like a soul into fog,
+  instead of sinking into the floor (ticket 40). Documentation only, not engine code.
+  Chosen 2026-12-10: variant A (Lift and erode) with the defaults below (drain 0, wait 200 ms, rise 1600 ms, height 1.2,
+  curve 2, variation 1, stretch 3, wind 0.25, tint 0, rim 0). The engine seeds the variation from the UnitId.
+  Plan: five structurally different variants on one page, switchable with the bottom bar, the ← → keys or the URL hash
+  (#lift, #wisp, #motes, #fog, #slices). In every variant the body stretches vertically as it dissolves. Every Corpse
+  rolls its own random values (timing, height, stretch, drift, sway, spin,
+  noise seed, particle streams); the Variation slider scales them all, and 0 makes every death identical.
+  Kept from ticket 40: the fill drains (500 ms), then a 1 s wait, then the new phase replaces the sink and grey-out.
+  The unit shader is src/renderer/units.ts ported to the UMD build of the same Babylon version (9.38.1), with the
+  Corpse effects added. The floor, blocks, light and shadow values are those of scene.ts and terrainMesh.ts.
+  Not here: fog of war, the sim, movement, Slosh, Morph. Time is wall clock times the time scale (the engine uses sim time).
+  Local test hook (not part of the design): ?freeze=<ms> kills every unit at once and holds them at that age.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Death ascend prototype</title>
+<meta name="claude:search" content="A 3D prototype of death animations for minimalist RTS units. Small geometric units in faction colours drain, then rise from a dark floor, stretch upward and dissolve into the air in five switchable styles: erosion, smoke wisp, drifting motes, fog puffs and contour slices. Sliders tune timing, height, wind and how much each unit's animation varies.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<style>
+  /* VOICE: a quiet tuning bench, the scene does the talking
+     IDEA: the game's own view, with a lab panel and a variant switcher bolted on
+     PICTURE: the full-screen isometric scene with units dying in it
+     COLOUR and TYPE: the game's void and anthracite, one red accent, Inter and IBM Plex Mono as in the earlier prototypes
+     LAYOUT: canvas fills the screen, panel bottom-left, switcher bottom-centre */
+  :root {
+    --void: #141518; --panel: #1d1f23ee; --field: #0e0f11; --line: #34373d;
+    --fg: #e6e3dc; --muted: #8e9198; --accent: #e0352b;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--void); color: var(--fg); font: 13px/1.45 var(--sans); overflow: hidden; }
+  #view { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font: 13px var(--mono); pointer-events: none; }
+  .panel {
+    position: absolute; left: 16px; top: 16px;
+    width: min(320px, calc(100% - 32px)); max-height: calc(100% - 110px); overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px;
+    backdrop-filter: blur(6px);
+  }
+  .panel summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+  .panel summary::after { content: "–"; color: var(--muted); }
+  .panel:not([open]) summary::after { content: "+"; }
+  .body { display: grid; gap: 14px; padding-top: 12px; }
+  fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+  legend { font-size: 11px; color: var(--muted); padding: 0 0 6px; border-bottom: 1px solid var(--line); width: 100%; }
+  [hidden] { display: none !important; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; }
+  .row label { font-size: 12px; }
+  .row input[type=number] {
+    width: 70px; font: 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right;
+    color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px;
+  }
+  .row input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .actions button {
+    flex: 1 1 40%; font: 500 12px var(--sans); color: var(--fg); min-height: 32px;
+    background: transparent; border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
+  }
+  .actions button[aria-pressed=true] { border-color: var(--fg); background: #ffffff10; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .about { font-size: 12px; line-height: 1.5; }
+  .about b { font-weight: 600; }
+  .about p { margin: 0 0 6px; }
+  .hint { font-size: 11px; color: var(--muted); }
+  #stats { font: 11px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+  .switcher {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 4px; padding: 4px;
+    background: #f3f2ef; color: #141518; border-radius: 999px; box-shadow: 0 6px 24px #0008;
+    font: 500 13px var(--sans); white-space: nowrap;
+  }
+  .switcher button {
+    width: 40px; height: 40px; border: 0; border-radius: 50%; background: transparent; color: inherit;
+    font: 600 18px var(--sans); cursor: pointer;
+  }
+  .switcher button:hover { background: #0000000f; }
+  .switcher span { padding: 0 10px; min-width: 210px; text-align: center; }
+  .switcher kbd { font: 11px var(--mono); color: #5b5e66; }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="3D scene of units dying"></canvas>
+<div id="loading">Loading Babylon.js…</div>
+
+<details class="panel" id="panel" open>
+  <summary>Death: rise into fog (ticket 55)</summary>
+  <div class="body">
+    <div class="about" id="about"></div>
+    <div class="actions">
+      <button id="kill1" type="button">Kill one</button>
+      <button id="kill5" type="button">Kill a group of 5</button>
+      <button id="killAll" type="button">Kill all</button>
+      <button id="auto" type="button" aria-pressed="true">Auto deaths</button>
+      <button id="pause" type="button" aria-pressed="false">Pause (space)</button>
+      <button id="reset" type="button">Reset units</button>
+    </div>
+    <div class="hint">Click a unit to kill it. Wheel zooms, Q / E rotate.</div>
+    <div id="controls" class="body" style="padding:0"></div>
+    <div id="stats" aria-live="off"></div>
+  </div>
+</details>
+
+<div class="switcher" role="group" aria-label="Variant">
+  <button id="prev" type="button" aria-label="Previous variant">‹</button>
+  <span id="variantLabel"></span>
+  <button id="next" type="button" aria-label="Next variant">›</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/babylonjs@9.38.1/babylon.js"></script>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  $('loading').remove();
+  const B = BABYLON;
+
+  // ---- Variants. Each is a different carrier for the dissolve: the shell surface, the mesh shape, particles,
+  // soft sprites, or cut copies of the mesh.
+  const VARIANTS = [
+    { key: 'lift', label: 'A: Lift and erode',
+      how: 'The ghost shell lifts off and drifts. 3D noise eats it away, top first, with a 1 px bright rim on the edge. Its shadow slides away from it and frays with it.',
+      cost: 'Shader only, on the existing mesh. One instance per Corpse.' },
+    { key: 'wisp', label: 'B: Smoke wisp',
+      how: 'The shell stretches upward into a tapering wisp. A wave travels up it and it leans with the wind, while it fades from the bottom up, like smoke leaving a snuffed candle.',
+      cost: 'Vertex shader. Needs subdivided meshes (here 16 triangles per original one), since a cube face has only 4 vertices to bend.' },
+    { key: 'motes', label: 'C: Mote drift',
+      how: 'The body barely lifts. Noise erodes the shell, and every eroded spot releases a tiny pale cube that floats up, sways and fades (the Thanos snap, run upward).',
+      cost: 'Shader erosion plus a new particle batch (one thin-instance mesh). About 90 motes per Corpse.' },
+    { key: 'fog', label: 'D: Fog puffs',
+      how: 'The shell swells and fades while soft fog puffs bloom from it, rise, grow and thin out. It is the most literal fog, and the only soft-edged variant.',
+      cost: 'A new billboard batch with a soft-sprite shader. It breaks the crisp 1 px edge rule of ticket 40.' },
+    { key: 'slices', label: 'E: Contour slices',
+      how: 'The shell splits into thin horizontal rings that rise at different speeds, top fastest, twisting apart like contour lines lifting off a map. Each ring has a 1 px rim.',
+      cost: 'Shader band clip. N instances of the same mesh per Corpse (here 7).' },
+  ];
+
+  // ---- Parameters: [variant or '' for all, key, label, min, max, step, default]
+  const PARAMS = [
+    ['', 'drainMs',   'Fill drains (ms)',                                0,    2000, 10,   0],
+    ['', 'waitMs',    'Then waits (ms)',                                 0,    3000, 10,   200],
+    ['', 'riseMs',    'Then rises and dissolves (ms)',                   400,  6000, 10,   1600],
+    ['', 'riseH',     'Rise height (cells)',                             0,    4,    0.05, 1.2],
+    ['', 'riseCurve', 'Rise curve, y = H·kⁿ (n < 1 slows at the end, n > 1 lifts off slowly)', 0.4, 3, 0.05, 2],
+    ['', 'variation', 'Variation between units (0 = all identical)',     0,    2,    0.05, 1],
+    ['', 'stretchUp', 'Vertical stretch while dissolving (share of its height added)', 0, 4, 0.05, 3],
+    ['', 'wind',      'Shared wind drift (cells)',                       0,    1.5,  0.05, 0.25],
+    ['', 'tint',      'Soul tint (faction colour)',                      0,    1,    0.05, 0],
+    ['', 'rimPx',     'Rim width (px)',                                  0,    4,    0.1,  0],
+    ['', 'timeScale', 'Time scale (slow motion below 1)',                0.05, 2,    0.05, 1],
+    ['', 'autoMs',    'Auto death every (ms)',                           150,  4000, 50,   900],
+    ['lift',   'erodeBias',  'Erode order (−1 bottom first, +1 top first)', -1,  1,   0.05, 0.45],
+    ['lift',   'noiseScale', 'Noise scale',                                  0.5, 6,   0.1,  2.2],
+    ['wisp',   'stretch',    'Extra stretch toward the top',                 0,   5,   0.05, 1.2],
+    ['wisp',   'swirl',      'Swirl',                                        0,   1,   0.01, 0.25],
+    ['wisp',   'pinch',      'Pinch',                                        0,   1,   0.01, 0.7],
+    ['motes',  'moteCount',  'Motes per unit',                               10,  300, 1,    90],
+    ['motes',  'moteSize',   'Mote size (cells)',                            0.01, 0.15, 0.005, 0.05],
+    ['motes',  'moteRise',   'Mote rise speed (cells/s)',                    0,   3,   0.05, 1.1],
+    ['motes',  'moteBias',   'Erode order (−1 bottom first, +1 top first)',  -1,  1,   0.05, 0.1],
+    ['motes',  'bodyRise',   'Body rise (share of rise height)',             0,   1,   0.05, 0.25],
+    ['fog',    'puffCount',  'Puffs per unit',                               1,   20,  1,    8],
+    ['fog',    'puffSize',   'Puff size',                                    0.3, 2.5, 0.05, 1],
+    ['fog',    'puffAlpha',  'Puff opacity',                                 0.05, 1,  0.01, 0.35],
+    ['fog',    'bodyRiseF',  'Body rise (share of rise height)',             0,   1,   0.05, 0.4],
+    ['slices', 'sliceCount', 'Slices',                                       2,   16,  1,    7],
+    ['slices', 'spread',     'Spread (top rises faster)',                    0,   2,   0.05, 1],
+    ['slices', 'twist',      'Twist',                                        0,   3,   0.05, 0.8],
+    ['slices', 'sliceRim',   'Ring rim strength',                            0,   1,   0.05, 1],
+  ];
+  const P = {};
+  const rowsByVariant = {};
+  {
+    const common = document.createElement('fieldset');
+    common.innerHTML = '<legend>Every variant</legend>';
+    const own = document.createElement('fieldset');
+    own.innerHTML = '<legend id="ownLegend">This variant</legend>';
+    $('controls').append(common, own);
+    for (const [variant, key, label, min, max, step, def] of PARAMS) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `<label for="p_${key}_n">${label}</label>
+        <input id="p_${key}_n" type="number" step="any" value="${def}" inputmode="decimal">
+        <input id="p_${key}" type="range" min="${min}" max="${max}" step="${step}" value="${def}" aria-label="${label}">`;
+      (variant ? own : common).appendChild(row);
+      if (variant) (rowsByVariant[variant] ??= []).push(row);
+      const range = row.querySelector('input[type=range]');
+      const num = row.querySelector('input[type=number]');
+      const set = (x, from) => {
+        if (!Number.isFinite(x)) return;
+        P[key] = x;
+        if (from !== range) range.value = x;
+        if (from !== num) num.value = +x.toFixed(4);
+      };
+      range.addEventListener('input', () => set(Number(range.value), range));
+      num.addEventListener('input', () => { if (num.value !== '') set(Number(num.value), num); });
+      num.addEventListener('change', () => { if (num.value === '') num.value = P[key]; });
+      P[key] = def;
+    }
+  }
+
+  // ---- Look constants (src/renderer/units.ts, scene.ts, terrainMesh.ts, sun.ts, camera.ts)
+  const hex = (h) => B.Color3.FromHexString(h);
+  const EMPTY_HEX = '#e6e3dc', EMPTY_BRIGHTNESS = 0.9, EMPTY_OPACITY = 0.25;
+  const LEFT_TONE = 0.85, RIGHT_TONE = 0.6, SIDE_BLEND = 0.5, UNLIT_BRIGHTNESS = 0.62, EDGE_WIDTH_PX = 1.5;
+  /** The pale the ghost turns toward as it rises: Neutral's white. */
+  const MIST_HEX = '#f3f2ef';
+  const RIM_ALPHA = 0.85;
+  const VOID = hex('#141518');
+  const FLOOR_COLOUR = hex('#3a3d42').scale(0.8);
+  const BLOCK_COLOUR = hex('#43464c').scale(1.2);
+  const LIGHT_COLOUR = hex('#c9ccd4');
+  const ISOMETRIC_TILT_BETA = Math.PI / 2 - Math.atan(1 / Math.SQRT2);
+  const CAMERA_INITIAL_ALPHA = -3 * Math.PI / 4;
+  const SUN_ELEVATION = 35 * Math.PI / 180, SUN_DIRECTION = 195 * Math.PI / 180, KEY_LIGHT_TILT = 0.6;
+  const FACTIONS = [hex('#e4572e'), hex('#2e86e4'), hex('#f3f2ef')];
+  const ROTATE_MS = 250;
+  const SUBDIVIDE_LEVELS = 2;
+  /** Erosion noise scale of the Mote variant, fixed. */
+  const MOTE_NOISE = 2.6;
+  const glsl = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
+  const glslRgb = (c) => `vec3(${glsl(c.r)}, ${glsl(c.g)}, ${glsl(c.b)})`;
+
+  const sunDirection = (alpha) => {
+    const az = SUN_DIRECTION + alpha - CAMERA_INITIAL_ALPHA;
+    return new B.Vector3(Math.cos(az) * Math.cos(SUN_ELEVATION), -Math.sin(SUN_ELEVATION), Math.sin(az) * Math.cos(SUN_ELEVATION));
+  };
+  const keyLightDirection = (alpha) => {
+    const s = sunDirection(alpha), hz = Math.hypot(s.x, s.z);
+    return new B.Vector3(-s.x / hz * KEY_LIGHT_TILT, 1, -s.z / hz * KEY_LIGHT_TILT).normalize();
+  };
+
+  // ---- Noise, the same in GLSL and JS (hash without sine), so motes leave from where the shell erodes
+  const NOISE_GLSL = `
+float hash3(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+float vnoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+             mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}`;
+  const fract = (x) => x - Math.floor(x);
+  function hash3(x, y, z) {
+    x = fract(x * 0.1031); y = fract(y * 0.1031); z = fract(z * 0.1031);
+    const d = x * (z + 31.32) + y * (y + 31.32) + z * (x + 31.32);
+    x += d; y += d; z += d;
+    return fract((x + y) * z);
+  }
+  function vnoise(x, y, z) {
+    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+    let fx = x - ix, fy = y - iy, fz = z - iz;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+    const L = (a, b, t) => a + (b - a) * t;
+    const h = (dx, dy, dz) => hash3(ix + dx, iy + dy, iz + dz);
+    return L(L(L(h(0, 0, 0), h(1, 0, 0), fx), L(h(0, 1, 0), h(1, 1, 0), fx), fy),
+             L(L(h(0, 0, 1), h(1, 0, 1), fx), L(h(0, 1, 1), h(1, 1, 1), fx), fy), fz);
+  }
+  /** Erosion order of a point in mesh space: low erodes first. */
+  function erodeValue(px, py, pz, h, seed, scale, bias) {
+    const qx = px * scale + seed * 17.1, qy = py * scale + seed * 31.7, qz = pz * scale + seed * 23.3;
+    let n = vnoise(qx, qy, qz) * 0.65 + vnoise(qx * 2.03 + 7.7, qy * 2.03 + 7.7, qz * 2.03 + 7.7) * 0.35;
+    n = Math.min(1, Math.max(0, (n - 0.2) / 0.6));
+    const g = bias >= 0 ? 1 - h : h;
+    return n + (g - n) * Math.abs(bias);
+  }
+
+  // ---- Unit shader: units.ts, plus the Corpse effects. No semicolons in GLSL comments.
+  const EMPTY = hex(EMPTY_HEX).scale(EMPTY_BRIGHTNESS), MIST = hex(MIST_HEX).scale(0.95);
+  const UNIT_VERTEX = `
+precision highp float;
+attribute vec3 position;
+attribute vec3 normal;
+attribute vec4 unitData;
+attribute vec4 fxA;
+attribute vec4 fxB;
+attribute vec4 fxC;
+#include<instancesDeclaration>
+uniform mat4 viewProjection;
+uniform float meshHeight;
+uniform float fxMode;
+uniform float stretch;
+uniform float swirl;
+uniform float pinch;
+varying vec3 vLocal;
+varying vec3 vWorld;
+varying vec3 vNormalW;
+varying vec4 vUnit;
+varying vec4 vFxA;
+varying vec2 vBand;
+void main(void) {
+#include<instancesVertex>
+  vec4 worldPosition = finalWorld * vec4(position, 1.0);
+  float k = fxA.x;
+  vec3 o = finalWorld[3].xyz;
+  if (k > 0.0 && abs(fxMode - 2.0) < 0.5) {
+    // Smoke wisp: stretched up, the top pinched toward the axis, a wave travelling up it, leaning with the wind
+    vec3 r = worldPosition.xyz - o;
+    float sc = length(finalWorld[0].xyz);
+    float hh = clamp(position.y / meshHeight, 0.0, 1.0);
+    r.y *= 1.0 + stretch * k * (0.35 + 0.65 * hh);
+    r.xz *= 1.0 - pinch * k * (0.25 + 0.75 * hh);
+    float w = k * hh;
+    float a = hh * fxC.w * 6.2832 + fxC.z - k * 7.0;
+    vec2 curl = vec2(sin(a), cos(a * 0.8 + 1.3));
+    r.xz += (fxC.xy * w * hh + curl * swirl * w) * sc * 2.0;
+    worldPosition.xyz = o + r;
+  } else if (k > 0.0 && abs(fxMode - 4.0) < 0.5) {
+    // Fog: the shell swells as it thins
+    worldPosition.xyz = o + (worldPosition.xyz - o) * (1.0 + 0.3 * k);
+  }
+  vLocal = position;
+  vWorld = worldPosition.xyz;
+  // The body may be stretched in Y: normals take the inverse transpose, the turn times one over the scale
+  vec3 axisScale = vec3(length(finalWorld[0].xyz), length(finalWorld[1].xyz), length(finalWorld[2].xyz));
+  vNormalW = normalize(mat3(finalWorld) * (normal / (axisScale * axisScale)));
+  vUnit = unitData;
+  vFxA = fxA;
+  vBand = fxB.xy;
+  gl_Position = viewProjection * worldPosition;
+}`;
+
+  const UNIT_FRAGMENT = `
+#extension GL_OES_standard_derivatives : enable
+precision highp float;
+uniform float meshHeight;
+uniform vec3 keyLightW;
+uniform vec3 viewDirW;
+uniform vec3 screenRightW;
+uniform float fxMode;
+uniform float erodeBias;
+uniform float noiseScale;
+uniform float rimPx;
+uniform float sliceRim;
+varying vec3 vLocal;
+varying vec3 vWorld;
+varying vec3 vNormalW;
+varying vec4 vUnit;
+varying vec4 vFxA;
+varying vec2 vBand;
+#include<bayerDitherFunctions>
+${NOISE_GLSL}
+const vec3 EMPTY = ${glslRgb(EMPTY)};
+const vec3 MIST = ${glslRgb(MIST)};
+const float EMPTY_OPACITY = ${glsl(EMPTY_OPACITY)};
+const float RIM_ALPHA = ${glsl(RIM_ALPHA)};
+const float EDGE_WIDTH_PX = ${glsl(EDGE_WIDTH_PX)};
+
+vec3 shade(vec3 n, vec3 base) {
+  float t = smoothstep(-${glsl(SIDE_BLEND)}, ${glsl(SIDE_BLEND)}, dot(n, screenRightW));
+  float side = sqrt(max(1.0 - n.y * n.y, 0.0));
+  float lit = max(dot(n, keyLightW), 0.0);
+  return base * mix(1.0, mix(${glsl(LEFT_TONE)}, ${glsl(RIGHT_TONE)}, t), side) * mix(${glsl(UNLIT_BRIGHTNESS)}, 1.0, lit);
+}
+
+float erodeValue(vec3 p, float h, float seed) {
+  vec3 q = p * noiseScale + seed * vec3(17.1, 31.7, 23.3);
+  float n = vnoise(q) * 0.65 + vnoise(q * 2.03 + 7.7) * 0.35;
+  n = clamp((n - 0.2) / 0.6, 0.0, 1.0);
+  return mix(n, erodeBias >= 0.0 ? 1.0 - h : h, abs(erodeBias));
+}
+
+void main(void) {
+  float dither = bayerDither8(floor(mod(gl_FragCoord.xy, 8.0))) / 64.0;
+  float h = vLocal.y / meshHeight;
+  // A contour slice keeps only its band of the mesh
+  if (h < vBand.x || h > vBand.y) discard;
+  float k = vFxA.x;
+  float vis = vFxA.z;
+  float rim = 0.0;
+  if (k > 0.0 && (abs(fxMode - 1.0) < 0.5 || abs(fxMode - 3.0) < 0.5)) {
+    // Erosion: noise below the threshold is gone, a thin rim just above it
+    float e = erodeValue(vLocal, h, vFxA.y);
+    float t = 1.1 * k - 0.05;
+    if (e < t) discard;
+    rim = 1.0 - smoothstep(0.0, rimPx * fwidth(e) + 0.0001, e - t);
+  }
+  // Wisp: fades from the bottom up
+  if (k > 0.0 && abs(fxMode - 2.0) < 0.5) vis *= smoothstep(1.3 * k - 0.3, 1.3 * k, h);
+  if (k > 0.0 && abs(fxMode - 5.0) < 0.5) {
+    // Slices: a rim along each cut
+    float d = min(vBand.x > 0.0 ? h - vBand.x : 9.0, vBand.y < 1.0 ? vBand.y - h : 9.0);
+    rim = sliceRim * smoothstep(0.0, 0.08, k) * (1.0 - smoothstep(0.0, rimPx * fwidth(h) + 0.0001, d));
+  }
+#ifdef SM_FLOAT
+  // The shadow fades with the shell, dithered as Babylon's soft transparent shadows are
+  if (dither >= vis) discard;
+#define SHADOWDEPTH_FRAGMENT
+#endif
+  vec3 colour = vUnit.rgb;
+  float fill = vUnit.a;
+  float edgeTop = fill + EDGE_WIDTH_PX * fwidth(h);
+  if (vWorld.y < -0.001 - fwidth(vWorld.y)) discard;
+  vec3 n = normalize(vNormalW);
+  // The fill surface's normal (no Slosh here)
+  vec3 surface = vec3(0.0, 1.0, 0.0);
+  bool back = dot(n, viewDirW) < 0.0;
+  bool filled = fill >= 1.0 || (fill > 0.0 && h <= fill);
+#ifdef SEE_THROUGH
+  if (filled) discard;
+  // The ghost pales toward mist as it rises, with a hint of its faction colour (the soul tint)
+  vec3 base = mix(mix(EMPTY, MIST, 0.5 * clamp(k, 0.0, 1.0)), colour, vFxA.w);
+  vec3 c = shade(back ? -n : n, base);
+  float alpha = EMPTY_OPACITY * vis;
+  float shell = back && fill > 0.0 ? smoothstep(fill, edgeTop, h) : 1.0;
+  if (shell < 1.0) {
+    alpha = mix(1.0, EMPTY_OPACITY, shell);
+    c = mix(shade(surface, colour), c * EMPTY_OPACITY, shell) / alpha;
+  }
+  c = mix(c, mix(MIST * 1.05, colour, vFxA.w * 0.7), rim);
+  alpha = mix(alpha, RIM_ALPHA * vFxA.z, rim);
+  gl_FragColor = vec4(c, alpha);
+#else
+  float edge = 0.0;
+  if (!filled) {
+    if (back || fill <= 0.0 || h > edgeTop) discard;
+    edge = smoothstep(fill, edgeTop, h);
+  }
+  gl_FragColor = vec4(mix(shade(back ? surface : n, colour), shade(surface, colour), edge), 1.0);
+#endif
+}`;
+
+  // Motes: tiny flat-shaded cubes. Puffs: camera-facing soft sprites.
+  const MOTE_VERTEX = `
+precision highp float;
+attribute vec3 position;
+attribute vec3 normal;
+attribute vec4 moteData;
+#include<instancesDeclaration>
+uniform mat4 viewProjection;
+varying vec3 vNormalW;
+varying vec4 vData;
+void main(void) {
+#include<instancesVertex>
+  vec4 worldPosition = finalWorld * vec4(position, 1.0);
+  vNormalW = normalize(mat3(finalWorld) * normal);
+  vData = moteData;
+  gl_Position = viewProjection * worldPosition;
+}`;
+  const MOTE_FRAGMENT = `
+precision highp float;
+uniform vec3 keyLightW;
+uniform vec3 screenRightW;
+varying vec3 vNormalW;
+varying vec4 vData;
+void main(void) {
+  vec3 n = normalize(vNormalW);
+  float t = smoothstep(-0.5, 0.5, dot(n, screenRightW));
+  float side = sqrt(max(1.0 - n.y * n.y, 0.0));
+  float lit = max(dot(n, keyLightW), 0.0);
+  vec3 c = vData.rgb * mix(1.0, mix(0.85, 0.6, t), side) * mix(0.62, 1.0, lit);
+  gl_FragColor = vec4(c, vData.a);
+}`;
+  const PUFF_VERTEX = `
+precision highp float;
+attribute vec3 position;
+attribute vec2 uv;
+attribute vec4 puffData;
+attribute float puffSeed;
+#include<instancesDeclaration>
+uniform mat4 viewProjection;
+uniform vec3 camRightW;
+uniform vec3 camUpW;
+varying vec2 vUV;
+varying vec4 vData;
+varying float vSeed;
+void main(void) {
+#include<instancesVertex>
+  float size = length(finalWorld[0].xyz);
+  vec4 worldPosition = vec4(finalWorld[3].xyz + (camRightW * position.x + camUpW * position.y) * size, 1.0);
+  vUV = uv;
+  vData = puffData;
+  vSeed = puffSeed;
+  gl_Position = viewProjection * worldPosition;
+}`;
+  const PUFF_FRAGMENT = `
+precision highp float;
+varying vec2 vUV;
+varying vec4 vData;
+varying float vSeed;
+${NOISE_GLSL}
+void main(void) {
+  vec2 p = vUV - 0.5;
+  float d = length(p) * 2.0;
+  float n = vnoise(vec3(p * 3.5, vSeed)) * 0.6 + vnoise(vec3(p * 7.0 + 3.1, vSeed * 1.7)) * 0.4;
+  float a = (1.0 - smoothstep(0.15, 1.0, d + (n - 0.5) * 0.5)) * vData.a;
+  if (a < 0.003) discard;
+  gl_FragColor = vec4(vData.rgb, a);
+}`;
+
+  // ---- Engine, scene, camera, lights (scene.ts)
+  const canvas = $('view');
+  const engine = new B.Engine(canvas, true, { stencil: false }, true);
+  const scene = new B.Scene(engine);
+  scene.clearColor = new B.Color4(VOID.r, VOID.g, VOID.b, 1);
+  scene.skipPointerMovePicking = true;
+  const ARENA = 16, C = ARENA / 2;
+  const cam = new B.ArcRotateCamera('cam', CAMERA_INITIAL_ALPHA, ISOMETRIC_TILT_BETA, 1000, new B.Vector3(C, 0, C), scene);
+  cam.mode = B.Camera.ORTHOGRAPHIC_CAMERA;
+  cam.minZ = 1; cam.maxZ = 2000;
+  let cellsVisible = 13, facing = 0, turnFrom = 0, turnT = 1;
+
+  const hemi = new B.HemisphericLight('hemi', new B.Vector3(0, 1, 0), scene);
+  hemi.intensity = 0.42; hemi.diffuse = LIGHT_COLOUR; hemi.groundColor = hex('#1a1b1f'); hemi.specular = B.Color3.Black();
+  const sun = new B.DirectionalLight('sun', B.Vector3.Down(), scene);
+  sun.intensity = 0.55; sun.specular = B.Color3.Black();
+  sun.autoUpdateExtends = false; sun.autoCalcShadowZBounds = false; sun.shadowOrthoScale = 0;
+  sun.orthoLeft = sun.orthoBottom = -14; sun.orthoRight = sun.orthoTop = 14;
+  sun.shadowMinZ = 1; sun.shadowMaxZ = 70;
+  const shadows = new B.ShadowGenerator(2048, sun);
+  shadows.usePercentageCloserFiltering = true;
+  shadows.filteringQuality = B.ShadowGenerator.QUALITY_HIGH;
+  shadows.darkness = 1 - 0.45;
+  shadows.bias = 0.0002;
+  shadows.normalBias = 0;
+  const side = new B.DirectionalLight('side', B.Vector3.Down(), scene);
+  side.intensity = 0.1; side.diffuse = LIGHT_COLOUR; side.specular = B.Color3.Black();
+
+  // ---- Floor and a few blocks for context
+  const floor = B.MeshBuilder.CreateGround('floor', { width: ARENA, height: ARENA }, scene);
+  floor.position.set(C, 0, C);
+  const floorMat = new B.StandardMaterial('floorMat', scene);
+  floorMat.diffuseColor = FLOOR_COLOUR; floorMat.specularColor = B.Color3.Black();
+  // A unit's base face lies on the floor: push the floor back in depth so the unit wins
+  floorMat.zOffsetUnits = 4;
+  floor.material = floorMat; floor.receiveShadows = true;
+  const blockMat = new B.StandardMaterial('blockMat', scene);
+  blockMat.diffuseColor = BLOCK_COLOUR; blockMat.specularColor = B.Color3.Black();
+  const BLOCKS = [[12, 3], [12, 4], [13, 4], [3, 12], [4, 12], [4, 13], [12, 12], [12, 13], [13, 12], [2, 2], [8, 13], [13, 8]];
+  for (const [x, z] of BLOCKS) {
+    const b = B.MeshBuilder.CreateBox('block', { size: 1 }, scene);
+    b.position.set(x + 0.5, 0.5, z + 0.5);
+    b.material = blockMat; b.receiveShadows = true;
+    shadows.addShadowCaster(b);
+  }
+
+  // ---- Unit shapes (src/game/visuals.ts), subdivided so the wisp can bend flat faces
+  const onFloor = (m) => { m.refreshBoundingInfo(); m.bakeTransformIntoVertices(B.Matrix.Translation(0, -m.getBoundingInfo().boundingBox.minimum.y, 0)); return m; };
+  function subdivide(mesh, levels) {
+    let pos = [], nor = [];
+    const p = mesh.getVerticesData(B.VertexBuffer.PositionKind), n = mesh.getVerticesData(B.VertexBuffer.NormalKind), idx = mesh.getIndices();
+    for (const i of idx) { pos.push(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]); nor.push(n[i * 3], n[i * 3 + 1], n[i * 3 + 2]); }
+    for (let l = 0; l < levels; l++) {
+      const np = [], nn = [];
+      for (let t = 0; t < pos.length; t += 9) {
+        const v = (a, o) => [a[t + o], a[t + o + 1], a[t + o + 2]];
+        const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+        const P0 = v(pos, 0), P1 = v(pos, 3), P2 = v(pos, 6), N0 = v(nor, 0), N1 = v(nor, 3), N2 = v(nor, 6);
+        const P01 = mid(P0, P1), P12 = mid(P1, P2), P20 = mid(P2, P0), N01 = mid(N0, N1), N12 = mid(N1, N2), N20 = mid(N2, N0);
+        for (const [a, b, c, na, nb, nc] of [[P0, P01, P20, N0, N01, N20], [P01, P1, P12, N01, N1, N12], [P20, P12, P2, N20, N12, N2], [P01, P12, P20, N01, N12, N20]]) {
+          np.push(...a, ...b, ...c); nn.push(...na, ...nb, ...nc);
+        }
+      }
+      pos = np; nor = nn;
+    }
+    mesh.removeVerticesData(B.VertexBuffer.UVKind);
+    const vd = new B.VertexData();
+    vd.positions = pos; vd.normals = nor; vd.indices = Array.from({ length: pos.length / 3 }, (_, i) => i);
+    vd.applyToMesh(mesh);
+    return mesh;
+  }
+  const SHAPES = {
+    ball: { radius: 0.2, build: () => onFloor(B.MeshBuilder.CreateSphere('ball', { diameter: 2, segments: 24 }, scene)), levels: 0 },
+    cube: { radius: 0.3, build: () => onFloor(B.MeshBuilder.CreateBox('cube', { size: Math.SQRT2 }, scene)), levels: SUBDIVIDE_LEVELS },
+    pyramid: { radius: 0.4, build: () => {
+      const m = B.MeshBuilder.CreateCylinder('pyramid', { height: 2.4, diameterTop: 0, diameterBottom: 2, tessellation: 4, cap: B.Mesh.CAP_START }, scene);
+      m.bakeTransformIntoVertices(B.Matrix.RotationY(Math.PI / 4)); m.convertToFlatShadedMesh(); return onFloor(m);
+    }, levels: SUBDIVIDE_LEVELS },
+    d20: { radius: 0.35, build: () => {
+      const m = B.MeshBuilder.CreateIcoSphere('d20', { radius: 1, subdivisions: 1, flat: true }, scene);
+      const p = m.getVerticesData(B.VertexBuffer.PositionKind), idx = m.getIndices();
+      const vtx = (k) => B.Vector3.FromArray(p, idx[k] * 3);
+      const down = vtx(0).add(vtx(1)).add(vtx(2)).normalize();
+      const q = new B.Quaternion(); B.Quaternion.FromUnitVectorsToRef(down, new B.Vector3(0, -1, 0), q);
+      const r = new B.Matrix(); q.toRotationMatrix(r); m.bakeTransformIntoVertices(r); return onFloor(m);
+    }, levels: SUBDIVIDE_LEVELS },
+  };
+
+  function unitMaterial(name, meshHeight, seeThrough) {
+    const m = new B.ShaderMaterial(name, scene, { vertexSource: UNIT_VERTEX, fragmentSource: UNIT_FRAGMENT }, {
+      attributes: ['position', 'normal', 'unitData', 'fxA', 'fxB', 'fxC'],
+      uniforms: ['world', 'viewProjection', 'meshHeight', 'keyLightW', 'viewDirW', 'screenRightW', 'fxMode', 'erodeBias', 'noiseScale', 'rimPx', 'sliceRim', 'stretch', 'swirl', 'pinch'],
+      defines: seeThrough ? ['SEE_THROUGH'] : [],
+      needAlphaBlending: seeThrough,
+    });
+    m.setFloat('meshHeight', meshHeight);
+    m.backFaceCulling = false;
+    if (!seeThrough) m.shadowDepthWrapper = new B.ShadowDepthWrapper(m, scene, { remappedVariables: ['worldPos', 'worldPosition'] });
+    else { m.disableDepthWrite = true; m.separateCullingPass = true; }
+    return m;
+  }
+
+  class Batch {
+    constructor(mesh, strides) { this.mesh = mesh; this.strides = strides; this.cap = 0; this.n = 0; this.f = {}; }
+    add() {
+      if (this.n >= this.cap) {
+        this.cap = Math.max(16, this.cap * 2);
+        for (const [k, s] of Object.entries(this.strides)) {
+          const a = new Float32Array(this.cap * s);
+          if (this.f[k]) a.set(this.f[k]);
+          this.f[k] = a;
+          this.mesh.thinInstanceSetBuffer(k, a, s, false);
+        }
+      }
+      return this.n++;
+    }
+    flush() {
+      this.mesh.setEnabled(this.n > 0);
+      if (!this.n) return;
+      this.mesh.thinInstanceCount = this.n;
+      for (const k in this.strides) this.mesh.thinInstanceBufferUpdated(k);
+    }
+  }
+  const neverCull = (m) => { m.isPickable = false; m.alwaysSelectAsActiveMesh = true; m.doNotSyncBoundingInfo = true; m.setEnabled(false); return m; };
+
+  const unitMats = [];
+  for (const [id, s] of Object.entries(SHAPES)) {
+    const mesh = s.build();
+    mesh.bakeCurrentTransformIntoVertices();
+    if (s.levels) subdivide(mesh, s.levels);
+    const pos = mesh.getVerticesData(B.VertexBuffer.PositionKind);
+    const nrm = mesh.getVerticesData(B.VertexBuffer.NormalKind);
+    let height = 0;
+    for (let k = 1; k < pos.length; k += 3) height = Math.max(height, pos[k]);
+    const solid = unitMaterial(id + ' solid', height, false), seeThrough = unitMaterial(id + ' see-through', height, true);
+    unitMats.push(solid, seeThrough);
+    const multi = new B.MultiMaterial(id + ' unit', scene);
+    multi.subMaterials.push(solid, seeThrough);
+    mesh.material = multi;
+    mesh.releaseSubMeshes();
+    new B.SubMesh(0, 0, mesh.getTotalVertices(), 0, mesh.getTotalIndices(), mesh);
+    new B.SubMesh(1, 0, mesh.getTotalVertices(), 0, mesh.getTotalIndices(), mesh);
+    neverCull(mesh);
+    shadows.addShadowCaster(mesh);
+    s.height = height;
+    s.batch = new Batch(mesh, { matrix: 16, unitData: 4, fxA: 4, fxB: 4, fxC: 4 });
+    // Surface samples, area weighted, for the motes
+    const idx = mesh.getIndices(), tris = [], areas = [];
+    let total = 0;
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = B.Vector3.FromArray(pos, idx[t] * 3), b = B.Vector3.FromArray(pos, idx[t + 1] * 3), c = B.Vector3.FromArray(pos, idx[t + 2] * 3);
+      const area = B.Vector3.Cross(b.subtract(a), c.subtract(a)).length() / 2;
+      if (area <= 0) continue;
+      total += area; tris.push([a, b, c, B.Vector3.FromArray(nrm, idx[t] * 3)]); areas.push(total);
+    }
+    s.samples = [];
+    const rnd = mulberry(7 + s.samples.length + id.length);
+    for (let k = 0; k < 600; k++) {
+      const r = rnd() * total;
+      let lo = 0, hi = areas.length - 1;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (areas[mid] < r) lo = mid + 1; else hi = mid; }
+      const [a, b, c, n] = tris[lo];
+      let u = rnd(), v = rnd();
+      if (u + v > 1) { u = 1 - u; v = 1 - v; }
+      const p = a.add(b.subtract(a).scale(u)).add(c.subtract(a).scale(v));
+      s.samples.push({ p, n, h: p.y / height });
+    }
+  }
+
+  const moteMesh = neverCull(B.MeshBuilder.CreateBox('mote', { size: 1 }, scene));
+  const moteMat = new B.ShaderMaterial('mote', scene, { vertexSource: MOTE_VERTEX, fragmentSource: MOTE_FRAGMENT }, {
+    attributes: ['position', 'normal', 'moteData'], uniforms: ['world', 'viewProjection', 'keyLightW', 'screenRightW'], needAlphaBlending: true,
+  });
+  moteMat.disableDepthWrite = true;
+  moteMesh.material = moteMat;
+  const motes = new Batch(moteMesh, { matrix: 16, moteData: 4 });
+
+  const puffMesh = neverCull(B.MeshBuilder.CreatePlane('puff', { size: 1 }, scene));
+  const puffMat = new B.ShaderMaterial('puff', scene, { vertexSource: PUFF_VERTEX, fragmentSource: PUFF_FRAGMENT }, {
+    attributes: ['position', 'uv', 'puffData', 'puffSeed'], uniforms: ['world', 'viewProjection', 'camRightW', 'camUpW'], needAlphaBlending: true,
+  });
+  puffMat.disableDepthWrite = true; puffMat.backFaceCulling = false;
+  puffMesh.material = puffMat;
+  const puffs = new Batch(puffMesh, { matrix: 16, puffData: 4, puffSeed: 1 });
+
+  // ---- Helpers
+  function mulberry(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  const clamp01 = (x) => Math.min(1, Math.max(0, x));
+  const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const tmpM = new B.Matrix(), tmpQ = new B.Quaternion(), tmpS = new B.Vector3(), tmpT = new B.Vector3();
+  function compose(x, y, z, yaw, roll, scale, out, stretchY = 1) {
+    B.Quaternion.RotationYawPitchRollToRef(yaw, 0, roll, tmpQ);
+    tmpS.set(scale, scale * stretchY, scale); tmpT.set(x, y, z);
+    B.Matrix.ComposeToRef(tmpS, tmpQ, tmpT, out);
+    return out;
+  }
+  const WIND = new B.Vector3(1, 0, 0.35).normalize();
+
+  // ---- Units
+  let clock = 0, paused = false;
+  const units = [];
+  function placeUnits() {
+    units.length = 0;
+    const rnd = mulberry(55);
+    const ids = Object.keys(SHAPES);
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) {
+      const x = C - 3.4 + i * 1.36 + (rnd() - 0.5) * 0.5, z = C - 3.4 + j * 1.36 + (rnd() - 0.5) * 0.5;
+      const faction = rnd() < 0.12 ? 2 : (i + (rnd() < 0.2 ? 3 : 0) < 3 ? 0 : 1);
+      const shape = ids[(rnd() * ids.length) | 0];
+      units.push({ id: units.length, x, z, yaw: rnd() * Math.PI * 2, shape, colour: FACTIONS[faction], fill: 0.35 + rnd() * 0.65, deathT: null, bornT: -1e9, corpse: null });
+    }
+  }
+  placeUnits();
+  let lastRoll = null;
+
+  function kill(u) {
+    if (u.deathT !== null) return;
+    u.deathT = clock;
+    const v = P.variation;
+    // Each Corpse rolls its own numbers. Not reproducible, by design: Math.random
+    const R = () => Math.random() * 2 - 1;
+    const seedInt = v > 0 ? (Math.random() * 1e9) | 0 : 1;
+    u.corpse = {
+      fill0: u.fill, durR: R(), waitR: R(), hR: R(), driftA: Math.random() * Math.PI * 2, driftR: Math.random(),
+      spin: R(), swayF: 1 + Math.random() * 1.5, swayP: Math.random() * Math.PI * 2, swayR: 0.3 + Math.random() * 0.7,
+      tiltR: R(), stR: R(), seed: Math.random(), leanA: Math.random() * Math.PI * 2, phase: Math.random() * Math.PI * 2,
+      freq: 0.7 + Math.random() * 0.9, countR: R(), stream: seedInt, motes: null, puffs: null,
+    };
+    lastRoll = u;
+  }
+
+  /** A Corpse's own timing: rise progress kRaw (0 at rise start, 1 at its end), and its rise duration in ms. */
+  function corpseTime(u) {
+    const c = u.corpse, v = P.variation;
+    const age = clock - u.deathT;
+    const wait = Math.max(0, P.waitMs + v * c.waitR * 200);
+    const dur = P.riseMs * Math.max(0.2, 1 + 0.2 * v * c.durR);
+    return { age, dur, kRaw: (age - P.drainMs - wait) / dur };
+  }
+
+  /** The Corpse body's transform at rise progress k: lift, drift, sway, spin and a slight roll. */
+  function bodyAt(u, k, riseMul, scaleMul, out) {
+    const c = u.corpse, v = P.variation;
+    const e = Math.pow(clamp01(k), P.riseCurve);
+    const H = P.riseH * riseMul * (1 + 0.25 * v * c.hR);
+    const dr = 0.45 * v * c.driftR;
+    const dx = (Math.cos(c.driftA) * dr + WIND.x * P.wind) * e, dz = (Math.sin(c.driftA) * dr + WIND.z * P.wind) * e;
+    const sway = 0.08 * v * c.swayR * Math.sin(2 * Math.PI * c.swayF * k + c.swayP) * k;
+    const yaw = u.yaw + v * c.spin * Math.PI * 0.5 * k;
+    return compose(u.x + dx - Math.sin(c.driftA) * sway, H * e, u.z + dz + Math.cos(c.driftA) * sway, yaw, v * c.tiltR * 0.2 * k, SHAPES[u.shape].radius * scaleMul, out, stretchAt(u, k));
+  }
+
+  /** How tall the body is drawn at rise progress k, as a share of its own height: it stretches up from its base. */
+  function stretchAt(u, k) {
+    const c = u.corpse;
+    return 1 + P.stretchUp * Math.max(0, 1 + 0.25 * P.variation * c.stR) * Math.pow(clamp01(k), P.riseCurve);
+  }
+
+  function pushUnit(u, M, fill, kfx, seed, fade, tint, lo, hi, c4) {
+    const b = SHAPES[u.shape].batch, i = b.add();
+    M.copyToArray(b.f.matrix, i * 16);
+    b.f.unitData.set([u.colour.r, u.colour.g, u.colour.b, fill], i * 4);
+    b.f.fxA.set([kfx, seed, fade, tint], i * 4);
+    b.f.fxB.set([lo, hi, 0, 0], i * 4);
+    b.f.fxC.set(c4 || [0, 0, 0, 0], i * 4);
+  }
+
+  const mist = MIST.scale(1.05);
+  /** Draws a Corpse in the current variant. Returns true once it is over. */
+  function drawCorpse(u, variant) {
+    const c = u.corpse, v = P.variation, s = SHAPES[u.shape];
+    const { age, dur, kRaw } = corpseTime(u);
+    const fill = c.fill0 * (1 - clamp01(P.drainMs > 0 ? age / P.drainMs : 1));
+    const k = clamp01(kRaw);
+    const tint = P.tint * smooth(0, 0.2, k);
+    const seed = c.seed * Math.min(1, v) * 3;
+    if (kRaw <= 0) { pushUnit(u, bodyAt(u, 0, 0, 1, tmpM), fill, 0, seed, 1, 0, -10, 10); return false; }
+    switch (variant) {
+      case 'lift': {
+        pushUnit(u, bodyAt(u, k, 1, 1, tmpM), fill, clamp01((k - 0.1) / 0.9), seed, 1 - smooth(0.9, 1, k), tint, -10, 10);
+        return kRaw >= 1;
+      }
+      case 'wisp': {
+        const lean = 0.25 * v, la = c.leanA;
+        const c4 = [Math.cos(la) * lean + WIND.x * P.wind * 0.6, Math.sin(la) * lean + WIND.z * P.wind * 0.6, c.phase * Math.min(1, v), 1.1 + (c.freq - 1.15) * v];
+        pushUnit(u, bodyAt(u, k, 0.55, 1, tmpM), fill, k, seed, 1 - smooth(0.55, 1, k), tint, -10, 10, c4);
+        return kRaw >= 1;
+      }
+      case 'motes': {
+        if (k < 1) pushUnit(u, bodyAt(u, k, P.bodyRise, 1, tmpM), fill, k, seed, 1 - smooth(0.92, 1, k), tint, -10, 10);
+        if (!c.motes) {
+          const rnd = mulberry(c.stream), count = Math.round(P.moteCount * (1 + 0.2 * v * c.countR));
+          c.motes = [];
+          for (let j = 0; j < count; j++) {
+            const sm = s.samples[(rnd() * s.samples.length) | 0];
+            const e = erodeValue(sm.p.x, sm.p.y, sm.p.z, sm.h, seed, MOTE_NOISE, P.moteBias);
+            c.motes.push({ sm, kr: (e + 0.05) / 1.1, life: 1 + v * 0.4 * (rnd() * 2 - 1), vy: 1 + v * 0.4 * (rnd() * 2 - 1), size: 1 + v * 0.5 * (rnd() * 2 - 1),
+              spin: (rnd() * 2 - 1) * 6, rot: rnd() * 6.28, swF: 0.6 + rnd(), swP: rnd() * 6.28, p0: null, n0: null });
+          }
+        }
+        const col = B.Color3.Lerp(mist, u.colour, P.tint * 0.7);
+        let alive = k < 1;
+        for (const m of c.motes) {
+          const t = (kRaw - m.kr) * dur / 1000;
+          const life = Math.max(0.2, m.life);
+          if (t < 0) { alive = true; continue; }
+          if (t >= life) continue;
+          alive = true;
+          if (!m.p0) {
+            const M = bodyAt(u, m.kr, P.bodyRise, 1, new B.Matrix());
+            m.p0 = B.Vector3.TransformCoordinates(m.sm.p, M);
+            m.n0 = B.Vector3.TransformNormal(m.sm.n, M).normalize();
+          }
+          const f = t / life;
+          const sway = 0.08 * Math.sin(t * m.swF * 6.28 + m.swP) * t;
+          const x = m.p0.x + (m.n0.x * 0.25 + WIND.x * P.wind * 0.6) * t + sway;
+          const y = m.p0.y + Math.max(0, m.n0.y) * 0.25 * t + P.moteRise * m.vy * t + 0.25 * t * t;
+          const z = m.p0.z + (m.n0.z * 0.25 + WIND.z * P.wind * 0.6) * t - sway;
+          const i = motes.add();
+          compose(x, y, z, m.rot + t * m.spin, t * m.spin * 0.7, P.moteSize * m.size * (1 - 0.6 * f), tmpM).copyToArray(motes.f.matrix, i * 16);
+          motes.f.moteData.set([col.r, col.g, col.b, smooth(0, 0.08, f) * Math.pow(1 - f, 1.3) * 0.9], i * 4);
+        }
+        return !alive;
+      }
+      case 'fog': {
+        pushUnit(u, bodyAt(u, k, P.bodyRiseF, 1, tmpM), fill, k, seed, 1 - smooth(0.02, 0.6, k), tint, -10, 10);
+        if (!c.puffs) {
+          const rnd = mulberry(c.stream + 1), count = Math.max(1, Math.round(P.puffCount * (1 + 0.3 * v * c.countR)));
+          c.puffs = [];
+          for (let j = 0; j < count; j++) {
+            c.puffs.push({ ks: rnd() * 0.4, life: 0.45 + rnd() * 0.15, ang: rnd() * 6.28, rad: rnd() * 0.45, hh: 0.25 + rnd() * 0.6,
+              vy: 0.6 + rnd() * 0.5, da: rnd() * 6.28, dr: rnd(), sR: rnd() * 2 - 1, seed: rnd() * 50, p0: null });
+          }
+        }
+        const col = B.Color3.Lerp(mist, u.colour, P.tint * 0.5);
+        for (const p of c.puffs) {
+          const tau = (k - p.ks) / p.life;
+          if (tau < 0 || tau >= 1) continue;
+          if (!p.p0) p.p0 = B.Vector3.TransformCoordinates(new B.Vector3(Math.cos(p.ang) * p.rad, p.hh * s.height, Math.sin(p.ang) * p.rad), bodyAt(u, p.ks, P.bodyRiseF, 1, new B.Matrix()));
+          const rise = p.vy * P.riseH * 0.8 * tau * p.life;
+          const drift = (0.3 + 0.3 * v * p.dr) * tau * p.life;
+          const x = p.p0.x + (Math.cos(p.da) * drift * v + WIND.x * P.wind) * tau, z = p.p0.z + (Math.sin(p.da) * drift * v + WIND.z * P.wind) * tau;
+          const size = P.puffSize * s.radius * 2.2 * (0.6 + tau) * (1 + 0.3 * v * p.sR);
+          const i = puffs.add();
+          compose(x, p.p0.y + rise, z, 0, 0, size, tmpM).copyToArray(puffs.f.matrix, i * 16);
+          puffs.f.puffData.set([col.r, col.g, col.b, P.puffAlpha * smooth(0, 0.15, tau) * (1 - smooth(0.35, 1, tau))], i * 4);
+          puffs.f.puffSeed[i] = p.seed;
+        }
+        return kRaw >= 1;
+      }
+      case 'slices': {
+        const N = Math.max(2, Math.min(16, Math.round(P.sliceCount + v * c.countR * 1.5)));
+        const rnd = mulberry(c.stream + 2);
+        const e = Math.pow(k, P.riseCurve);
+        const H = P.riseH * (1 + 0.25 * v * c.hR);
+        const dr = 0.45 * v * c.driftR;
+        for (let j = 0; j < N; j++) {
+          const r = 1 + v * 0.2 * (rnd() * 2 - 1), tw = rnd() * 2 - 1;
+          const share = (j + 1) / N;
+          const y = H * e * (1 - P.spread + P.spread * 1.6 * share) * r;
+          const dd = 0.6 + 0.8 * j / N;
+          const dx = (Math.cos(c.driftA) * dr + WIND.x * P.wind) * e * dd, dz = (Math.sin(c.driftA) * dr + WIND.z * P.wind) * e * dd;
+          const yaw = u.yaw + v * c.spin * Math.PI * 0.5 * k + P.twist * k * (j / N) * (c.spin >= 0 ? 1 : -1) * (1 + 0.3 * v * tw);
+          const start = 0.75 - 0.45 * (j / N);
+          compose(u.x + dx, y, u.z + dz, yaw, 0, s.radius, tmpM, stretchAt(u, k));
+          pushUnit(u, tmpM, fill, k, seed, 1 - smooth(start, start + 0.3, k), tint, j / N, (j + 1) / N);
+        }
+        return kRaw >= 1;
+      }
+    }
+    return true;
+  }
+
+  // ---- Variant switching (URL hash)
+  let variantIndex = 0;
+  function showVariant() {
+    const V = VARIANTS[variantIndex];
+    $('variantLabel').innerHTML = `${V.label} <kbd>${variantIndex + 1}/${VARIANTS.length}</kbd>`;
+    $('about').innerHTML = `<p><b>${V.label}.</b> ${V.how}</p><p class="hint">Engine cost: ${V.cost}</p>`;
+    for (const [key, rows] of Object.entries(rowsByVariant)) for (const r of rows) r.hidden = key !== V.key;
+    $('ownLegend').textContent = V.label;
+  }
+  function readHash() {
+    const i = VARIANTS.findIndex((x) => '#' + x.key === location.hash);
+    variantIndex = i >= 0 ? i : 0;
+    showVariant();
+  }
+  function step(d) {
+    variantIndex = (variantIndex + d + VARIANTS.length) % VARIANTS.length;
+    location.hash = VARIANTS[variantIndex].key;
+    showVariant();
+  }
+  window.addEventListener('hashchange', readHash);
+  readHash();
+  $('prev').addEventListener('click', () => step(-1));
+  $('next').addEventListener('click', () => step(1));
+
+  // ---- Controls
+  let auto = true, nextAuto = 600;
+  const living = () => units.filter((u) => u.deathT === null);
+  const pick = (list) => list[(Math.random() * list.length) | 0];
+  $('kill1').addEventListener('click', () => { const l = living(); if (l.length) kill(pick(l)); });
+  $('kill5').addEventListener('click', () => {
+    const l = living();
+    if (!l.length) return;
+    const a = pick(l);
+    l.sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z)).slice(0, 5).forEach(kill);
+  });
+  $('killAll').addEventListener('click', () => living().forEach(kill));
+  $('auto').addEventListener('click', (e) => { auto = !auto; e.currentTarget.setAttribute('aria-pressed', auto); });
+  const togglePause = () => { paused = !paused; $('pause').setAttribute('aria-pressed', paused); };
+  $('pause').addEventListener('click', togglePause);
+  $('reset').addEventListener('click', () => { placeUnits(); lastRoll = null; });
+
+  const typing = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable); };
+  window.addEventListener('keydown', (e) => {
+    if (typing()) return;
+    if (e.key === 'ArrowLeft') { step(-1); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { step(1); e.preventDefault(); }
+    else if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') { togglePause(); e.preventDefault(); }
+    else if ((e.key === 'q' || e.key === 'e') && !e.repeat && turnT >= 1) {
+      turnFrom = facing; facing += e.key === 'e' ? 1 : -1; turnT = 0;
+    }
+  });
+  canvas.addEventListener('wheel', (e) => { cellsVisible = Math.min(30, Math.max(5, cellsVisible * 1.1 ** (e.deltaY / 100))); e.preventDefault(); }, { passive: false });
+  let down = null;
+  canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+    const sx = engine.getRenderWidth() / canvas.clientWidth;
+    const px = e.offsetX * sx, py = e.offsetY * sx;
+    const vp = cam.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
+    let best = null, bestD = 40 * sx;
+    for (const u of living()) {
+      const p = B.Vector3.Project(new B.Vector3(u.x, SHAPES[u.shape].radius, u.z), B.Matrix.IdentityReadOnly, scene.getTransformMatrix(), vp);
+      const d = Math.hypot(p.x - px, p.y - py);
+      if (d < bestD) { bestD = d; best = u; }
+    }
+    if (best) kill(best);
+  });
+
+  // ---- Local test hook: ?freeze=<ms> kills everything at once and holds it at that age
+  const freeze = Number(new URLSearchParams(location.search).get('freeze'));
+  if (freeze > 0) { units.forEach(kill); clock = freeze; paused = true; auto = false; $('auto').setAttribute('aria-pressed', false); $('pause').setAttribute('aria-pressed', true); }
+
+  // ---- Frame
+  let last = performance.now(), statsAt = 0;
+  const RESPAWN_MS = 1200, BORN_MS = 250;
+  engine.runRenderLoop(() => {
+    const now = performance.now(), dt = Math.min(100, now - last);
+    last = now;
+    if (!paused) clock += dt * P.timeScale;
+    const variant = VARIANTS[variantIndex].key;
+
+    if (auto && !paused) {
+      nextAuto -= dt * P.timeScale;
+      if (nextAuto <= 0) { const l = living(); if (l.length > 8) kill(pick(l)); nextAuto = P.autoMs * (0.6 + Math.random() * 0.8); }
+    }
+
+    // Camera (Q / E turn eased, as camera.ts)
+    if (turnT < 1) turnT = Math.min(1, turnT + dt / ROTATE_MS);
+    const ease = turnT < 0.5 ? 4 * turnT ** 3 : 1 - 4 * (1 - turnT) ** 3;
+    cam.alpha = CAMERA_INITIAL_ALPHA + (turnFrom + (facing - turnFrom) * ease) * Math.PI / 2;
+    const aspect = engine.getRenderWidth() / engine.getRenderHeight();
+    cam.orthoLeft = -cellsVisible / 2; cam.orthoRight = cellsVisible / 2;
+    cam.orthoTop = cellsVisible / 2 / aspect; cam.orthoBottom = -cellsVisible / 2 / aspect;
+
+    // Lights follow the camera
+    const sd = sunDirection(cam.alpha);
+    sun.direction.copyFrom(sd);
+    sun.position.set(C - sd.x * 30, -sd.y * 30, C - sd.z * 30);
+    side.direction.set(-Math.sin(cam.alpha), 0, Math.cos(cam.alpha));
+    const view = cam.position.subtract(cam.target).normalize();
+    const right = cam.getDirection(B.Axis.X), up = cam.getDirection(B.Axis.Y), key = keyLightDirection(cam.alpha);
+    const mode = VARIANTS.findIndex((x) => x.key === variant) + 1;
+    for (const m of unitMats) {
+      m.setVector3('viewDirW', view); m.setVector3('screenRightW', right); m.setVector3('keyLightW', key);
+      m.setFloat('fxMode', mode);
+      m.setFloat('erodeBias', variant === 'motes' ? P.moteBias : P.erodeBias);
+      m.setFloat('noiseScale', variant === 'motes' ? MOTE_NOISE : P.noiseScale);
+      m.setFloat('rimPx', P.rimPx); m.setFloat('sliceRim', P.sliceRim);
+      m.setFloat('stretch', P.stretch); m.setFloat('swirl', P.swirl); m.setFloat('pinch', P.pinch);
+    }
+    moteMat.setVector3('keyLightW', key); moteMat.setVector3('screenRightW', right);
+    puffMat.setVector3('camRightW', right); puffMat.setVector3('camUpW', up);
+
+    // Instances
+    for (const s of Object.values(SHAPES)) s.batch.n = 0;
+    motes.n = 0; puffs.n = 0;
+    let corpses = 0;
+    for (const u of units) {
+      if (u.deathT === null) {
+        const grow = 1 - (1 - clamp01((clock - u.bornT) / BORN_MS)) ** 3;
+        compose(u.x, 0, u.z, u.yaw, 0, SHAPES[u.shape].radius * grow, tmpM);
+        pushUnit(u, tmpM, u.fill, 0, 0, 1, 0, -10, 10);
+        continue;
+      }
+      if (u.corpse.endT == null) {
+        corpses++;
+        if (drawCorpse(u, variant)) u.corpse.endT = clock;
+      } else if (clock - u.corpse.endT > RESPAWN_MS) {
+        u.deathT = null; u.corpse = null; u.bornT = clock; u.fill = 0.35 + Math.random() * 0.65;
+      }
+    }
+    for (const s of Object.values(SHAPES)) s.batch.flush();
+    motes.flush(); puffs.flush();
+
+    scene.render();
+
+    if (now - statsAt > 250) {
+      statsAt = now;
+      const lines = [
+        `variant   ${VARIANTS[variantIndex].label}`,
+        `corpses   ${corpses}   motes ${motes.n}   puffs ${puffs.n}`,
+        `fps       ${engine.getFps().toFixed(0)}   time ×${paused ? 0 : P.timeScale}`,
+      ];
+      if (lastRoll?.corpse) {
+        const c = lastRoll.corpse, v = P.variation;
+        const deg = (r) => (r * 180 / Math.PI).toFixed(0) + '°';
+        lines.push('', 'last death rolled (× variation ' + v + ')',
+          `  duration ×${(1 + 0.2 * v * c.durR).toFixed(2)}   wait ${v * c.waitR * 200 >= 0 ? '+' : ''}${(v * c.waitR * 200).toFixed(0)} ms`,
+          `  height ×${(1 + 0.25 * v * c.hR).toFixed(2)}   stretch ×${(1 + 0.25 * v * c.stR).toFixed(2)}   drift ${(0.45 * v * c.driftR).toFixed(2)} @ ${deg(c.driftA)}`,
+          `  spin ${deg(v * c.spin * Math.PI * 0.5)}   sway ${(0.08 * v * c.swayR).toFixed(2)} × ${c.swayF.toFixed(1)} Hz/rise`,
+          `  noise seed ${(c.seed * Math.min(1, v) * 3).toFixed(2)}`);
+      }
+      $('stats').textContent = lines.join('\n');
+    }
+  });
+  window.addEventListener('resize', () => engine.resize());
+  if (matchMedia('(max-width: 700px)').matches) $('panel').open = false;
+  window.__proto = { P, units, kill, scene, engine, VARIANTS, step };
+}
+</script>
+</body>
+</html>

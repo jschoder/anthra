@@ -93,7 +93,7 @@ How a type that doesn't `Hop` moves: it slides upright along the ground, and onl
 _Avoid_: spin, glide
 
 **Corpse**:
-What the Renderer draws of a `Unit` after its death: it drains, waits, then sinks and fades out where the unit died. It exists only for units the viewer saw both alive and dying, has no body in the sim, blocks nothing and is seen by no unit. It's cosmetic, and absent from headless runs.
+What the Renderer draws of a `Unit` after its death: its fill empties at once, it waits, then it rises, stretches and dissolves into the air above where the unit died ([55](issues/55-death-visual-ascend-prototype.md)). It exists only for units the viewer saw both alive and dying, has no body in the sim, blocks nothing and is seen by no unit. It's cosmetic, and absent from headless runs.
 _Avoid_: dead unit, ghost, body, wreck
 
 **Heading**:
