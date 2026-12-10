@@ -5,7 +5,7 @@ import { TICK_MS } from '../sim/match';
 import { HEADING_STEPS, type UnitId } from '../sim/unit';
 import type { UnitTypeRegistry } from '../sim/unitType';
 import type { ObservableUnit } from '../sim/view';
-import { CORPSE_MS, corpseAt } from './corpse';
+import { type CorpseVariation, corpseAt, corpseVariation, riseAt } from './corpse';
 import { type DrawnUnit, drawnUnit } from './drawnUnit';
 import { CONVERSION_TWEEN_MS, type FactionColours, type Rgb } from './factionColour';
 import { type MotionState, hopHeight, restingAt, stepMotion } from './motion';
@@ -62,12 +62,14 @@ interface Morph {
 /** `from` to `to` at `s`: exactly `from` at 0 and exactly `to` at 1, whatever the two are. */
 const mix = (from: number, to: number, s: number) => from * (1 - s) + to * s;
 
-/** A unit that died in sight ([40]). */
+/** A unit that died in sight ([40], [55]). */
 interface Corpse {
   /** The Tick it died in: its deaths entry's view's. */
   readonly deathTick: number;
-  /** The fill it was last drawn with alive, which drains. */
+  /** The fill it was last drawn with alive, until its death Tick is drawn. */
   readonly fill: number;
+  /** Its own wait, rise, drift…, from its UnitId. */
+  readonly variation: CorpseVariation;
   /** Its hop Y and Slosh at its death, held from then on. */
   held?: Pick<DrawnUnit, 'y' | 'tiltX' | 'tiltZ'>;
 }
@@ -89,8 +91,8 @@ function headingBetween(from: number, to: number, t: number): number {
  * over MORPH_TWEEN_MS of wall-clock time, its old type's mesh cross-fading into the new one's ([35]). Everything
  * else is drawn as the newest view has it.
  *
- * A unit that dies in sight is drawn on as a Corpse, timed in Ticks drawn ([40]): it reaches its deaths entry's
- * Position like a living unit, then drains, waits and sinks, holding the hop and Slosh it died with.
+ * A unit that dies in sight is drawn on as a Corpse, timed in Ticks drawn ([40], [55]): it reaches its deaths entry's
+ * Position like a living unit, then shows fill 0, waits and rises from the hop it died with.
  */
 export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeVisualRegistry, colourOf: FactionColours): ViewIntake {
   const states = new Map<UnitId, RendererUnitState>();
@@ -116,7 +118,7 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeV
       const died = new Map(deaths.map((u) => [u.id, u]));
       for (const [id, state] of states) {
         const dead = died.get(id);
-        if (dead) state.corpse = { deathTick: tick, fill: state.to.health / state.to.maxHealth };
+        if (dead) state.corpse = { deathTick: tick, fill: state.to.health / state.to.maxHealth, variation: corpseVariation(id) };
         // A unit that vanished from view loses its state: if it comes back, it is drawn for the first time.
         const unit = present.get(id) ?? dead ?? (state.corpse && state.to);
         if (!unit) {
@@ -146,7 +148,8 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeV
       const drawn: DrawnUnit[] = [];
       for (const [id, { from, to, motionState, blend, morph, corpse }] of states) {
         const age = corpse ? (drawnTick - corpse.deathTick) * TICK_MS : 0;
-        if (age >= CORPSE_MS) {
+        const rise = corpse ? riseAt(corpse.variation, age) : 0;
+        if (rise === null) {
           states.delete(id);
           continue;
         }
@@ -166,12 +169,11 @@ export function createViewIntake(unitTypes: UnitTypeRegistry, visuals: UnitTypeV
           drawn.push({ ...unit, ...stepMotion(motionState, unit, now, height) });
           continue;
         }
-        // Until it dies a Corpse moves like a living unit, at its last fill: from its first frame dead it holds its hop and Slosh.
-        const alive = { ...unit, fill: corpse.fill };
-        const { y, tiltX, tiltZ } = age < 0 ? stepMotion(motionState, alive, now, height) : (corpse.held ??= stepMotion(motionState, alive, now, height));
-        // Its Slosh drains with its fill, so stays within min(f, 1 − f).
-        const { fillLeft, sink } = corpseAt(age);
-        drawn.push({ ...alive, fill: alive.fill * fillLeft, y: y - sink * sink, tiltX: tiltX * fillLeft, tiltZ: tiltZ * fillLeft, sink });
+        // Until it dies a Corpse moves like a living unit, at its last fill. From its first frame dead it shows fill 0,
+        // so its Slosh is 0 too, and holds its hop.
+        const dying = { ...unit, fill: age < 0 ? corpse.fill : 0 };
+        const { y, tiltX, tiltZ } = age < 0 ? stepMotion(motionState, dying, now, height) : (corpse.held ??= stepMotion(motionState, dying, now, height));
+        drawn.push(corpseAt({ ...dying, y, tiltX, tiltZ }, corpse.variation, rise));
       }
       return drawn;
     },

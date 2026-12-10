@@ -2,7 +2,7 @@ import { fc, test } from '@fast-check/vitest';
 import { describe, expect } from 'vitest';
 import type { DrawnUnit } from '../../src/renderer/drawnUnit';
 import { CONVERSION_TWEEN_MS, type Rgb, factionColours } from '../../src/renderer/factionColour';
-import { CORPSE_DRAIN_MS, CORPSE_MS, CORPSE_SINK_MS, CORPSE_WAIT_MS } from '../../src/renderer/corpse';
+import { CORPSE_RISE_HEIGHT, CORPSE_RISE_MS, CORPSE_STRETCH, CORPSE_WAIT_MS } from '../../src/renderer/corpse';
 import { HOP_FINISH_RATE, HOP_K, HOP_MAX, HOP_MIN, HOP_STRIDE } from '../../src/renderer/motion';
 import { Motion, type UnitTypeVisual } from '../../src/renderer/unitVisual';
 import { MORPH_TWEEN_MS, type ViewIntake, createViewIntake } from '../../src/renderer/viewIntake';
@@ -66,7 +66,7 @@ describe('view intake', () => {
     i.receive(seen([viewUnit({ position: position(1500, 2250), heading: 300, health: 30, factionId: 2 })]), 1000);
     for (const now of [1000, 1000 + TICK_MS / 2, 1000 + TICK_MS]) {
       expect(i.drawnAt(now)).toEqual([
-        { id: 1, typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25, tiltX: 0, tiltZ: 0, sink: 0, morph: null },
+        { id: 1, typeId: 'T', x: 1.5, y: 0, z: 2.25, heading: 300, scale: 0.25, colour: colourOf(2), fill: 0.25, tiltX: 0, tiltZ: 0, rise: 0, seed: 0, lean: 0, stretch: 1, morph: null },
       ]);
     }
   });
@@ -539,39 +539,74 @@ describe('Corpse', () => {
     };
   };
 
-  test("a unit that died in sight drains, waits, then sinks below the floor: endpoints in sim time, whatever later views show", () => {
-    const alive = () => viewUnit({ typeId: 'Roller', health: 60, maxHealth: 120, position: position(0, 0), heading: 500 });
-    const dead = viewUnit({ typeId: 'Roller', health: 0, maxHealth: 120, position: position(500, 0), heading: 700 });
+  /** The Corpses seen: each varies its own wait, rise, height and stretch ([55]). */
+  const IDS = [1, 2, 3, 4, 5, 6, 7, 8];
+  /** The longest any Corpse is drawn after its death: the longest wait, then the longest rise. */
+  const LONGEST = CORPSE_WAIT_MS + 200 + 1.2 * CORPSE_RISE_MS;
+  /** Frame step of the scans below, in ms. */
+  const STEP = 0.25;
+  /** 0 or −0: the same lean, the same tilt. */
+  const ZERO = expect.closeTo(0, 15);
+
+  /**
+   * Unit `id`, a Roller, dying at rest in sight at Tick DEATH: drawn every STEP ms from its last Tick alive until
+   * it is dropped. Its own wait and end lie within STEP before `rising` and `gone`.
+   */
+  const scan = (id: number) => {
+    const alive = () => viewUnit({ id, typeId: 'Roller', health: 60, maxHealth: 120, position: position(500, 0), heading: 500 });
+    const dead = viewUnit({ id, typeId: 'Roller', health: 0, maxHealth: 120, position: position(500, 0), heading: 700 });
     const at = timeline(motionIntake(), alive, dead);
     // Views arrive on time, so the Tick drawn at wall-clock `now` is now / TICK_MS − 1, and the Corpse's age is now − (DEATH + 1) · TICK_MS.
     const died = (DEATH + 1) * TICK_MS;
-    // Its last Tick alive: it moves to where it died like a living unit, at its last fill.
-    expect(at(died - TICK_MS / 2)).toMatchObject({ x: 0.25, z: 0, y: 0, fill: 0.5, sink: 0, heading: 600 });
-    expect(at(died)).toMatchObject({ x: 0.5, z: 0, y: 0, fill: 0.5, sink: 0, heading: 700 });
-    // The drain.
-    let fill = 0.5;
-    for (let age = 10; age < CORPSE_DRAIN_MS; age += 10) {
-      const u = at(died + age)!;
-      expect(u.fill, `drain at ${age}`).toBeLessThan(fill);
-      expect(u.fill, `drain at ${age}`).toBeGreaterThan(0);
-      fill = u.fill;
+    const frames: { age: number; u: DrawnUnit }[] = [];
+    for (let age = -TICK_MS / 2; age < 2 * LONGEST; age += STEP) {
+      const u = at(died + age);
+      if (!u) {
+        const rising = frames.find(({ u }) => u.y > 0)!.age;
+        return { frames, rising, gone: age, after: (later: number) => at(died + age + later) };
+      }
+      frames.push({ age, u });
     }
-    // The wait.
-    for (const age of [CORPSE_DRAIN_MS, CORPSE_DRAIN_MS + CORPSE_WAIT_MS / 2, CORPSE_DRAIN_MS + CORPSE_WAIT_MS]) {
-      expect(at(died + age), `wait at ${age}`).toMatchObject({ x: 0.5, z: 0, y: 0, fill: 0, sink: 0, heading: 700 });
+    throw new Error(`unit ${id}: never dropped`);
+  };
+
+  test('T55.1 a Corpse shows fill 0 from its death Tick, starts rising after its own wait and is dropped after its own rise, in sim time', () => {
+    const timings = IDS.map((id) => {
+      const { frames, rising, gone, after } = scan(id);
+      for (const { age, u } of frames) {
+        // Its last Tick alive: it turns to its death Heading like a living unit, at its last fill.
+        if (age < 0) expect(u, `unit ${id} at ${age}`).toMatchObject({ fill: 0.5, y: 0, rise: 0 });
+        else expect(u, `unit ${id} at ${age}`).toMatchObject({ fill: 0, tiltX: ZERO, tiltZ: ZERO });
+        // Its wait: held as it died.
+        if (age >= 0 && age < rising) expect(u, `unit ${id} waiting at ${age}`).toMatchObject({ x: 0.5, z: 0, y: 0, heading: 700, rise: 0, lean: ZERO, stretch: 1 });
+      }
+      expect(rising, `unit ${id}: wait`).toBeLessThanOrEqual(Math.max(0, CORPSE_WAIT_MS + 200) + STEP);
+      expect(gone - rising, `unit ${id}: rise`).toBeGreaterThanOrEqual(CORPSE_RISE_MS * 0.8 - STEP);
+      expect(gone - rising, `unit ${id}: rise`).toBeLessThanOrEqual(CORPSE_RISE_MS * 1.2 + STEP);
+      expect(frames.at(-1)!.u.rise, `unit ${id}: risen`).toBeGreaterThan(0.999);
+      for (const later of [STEP, TICK_MS, 10 * LONGEST]) expect(after(later), `unit ${id}: dropped, ${later} ms later`).toBeUndefined();
+      return { wait: rising, rise: gone - rising };
+    });
+    expect(new Set(timings.map((t) => t.wait)).size, 'each its own wait').toBeGreaterThan(1);
+    expect(new Set(timings.map((t) => t.rise)).size, 'each its own rise').toBeGreaterThan(1);
+  });
+
+  test('T55.3 at rise progress k a Corpse\'s base is at h + H·k² and it is drawn 1 + S·k² times its mesh height, H and S within their per-unit ranges', () => {
+    for (const id of IDS) {
+      const { frames, rising, gone } = scan(id);
+      // Its wait and end each lie within STEP before `rising` and `gone`, so this k is off by at most STEP / rise.
+      const kAt = (age: number) => (age - rising) / (gone - rising);
+      const sampled = [0.25, 0.5, 0.75, 0.95].map((k) => frames.find(({ age }) => kAt(age) >= k)!);
+      const H = sampled.map(({ age, u }) => u.y / kAt(age) ** 2);
+      const S = sampled.map(({ age, u }) => (u.stretch - 1) / kAt(age) ** 2);
+      for (const [name, values, centre] of [['H', H, CORPSE_RISE_HEIGHT], ['S', S, CORPSE_STRETCH]] as const) {
+        // One curve: the same H (or S) at every k, to within the error of k.
+        for (const v of values) expect(v / values[0]!, `unit ${id}: ${name} at every k, ${values}`).toBeCloseTo(1, 2);
+        expect(values[0], `unit ${id}: ${name}`).toBeGreaterThanOrEqual(0.75 * centre * 0.99);
+        expect(values[0], `unit ${id}: ${name}`).toBeLessThanOrEqual(1.25 * centre * 1.01);
+      }
+      for (const { u } of sampled) expect(u, `unit ${id}`).toMatchObject({ fill: 0, tiltX: ZERO, tiltZ: ZERO });
     }
-    // The sink: y = −k², k from 0 to 1.
-    for (const k of [0.25, 0.5, 0.75]) {
-      const u = at(died + CORPSE_DRAIN_MS + CORPSE_WAIT_MS + k * CORPSE_SINK_MS)!;
-      expect(u.y, `sink at ${k}`).toBeCloseTo(-k * k, 9);
-      expect(u.sink, `sink at ${k}`).toBeCloseTo(k, 9);
-      expect(u).toMatchObject({ x: 0.5, z: 0, fill: 0, heading: 700 });
-    }
-    const last = at(died + CORPSE_MS - 1)!;
-    expect(last.y).toBeCloseTo(-1, 2);
-    expect(last.sink).toBeCloseTo(1, 2);
-    // Its sink over, it is gone.
-    expect(at(died + CORPSE_MS + 1)).toBeUndefined();
   });
 
   test('pause holds a Corpse and game speed scales it: drawn as each view arrives, it is the same whatever the wall-clock time between views', () => {
@@ -579,11 +614,10 @@ describe('Corpse', () => {
     const dead = viewUnit({ typeId: 'Mid', health: 0, maxHealth: 120 });
     const atArrivals = (gap: number) => {
       const at = timeline(motionIntake(), alive, dead, (k) => k * gap);
-      return Array.from({ length: CORPSE_MS / TICK_MS + DEATH + 3 }, (_, k) => at(k * gap));
+      return Array.from({ length: Math.ceil(LONGEST / TICK_MS) + DEATH + 3 }, (_, k) => at(k * gap));
     };
     const onTime = atArrivals(TICK_MS);
-    expect(onTime.some((u) => u && u.fill > 0 && u.fill < 0.75), 'draining').toBe(true);
-    expect(onTime.some((u) => u && u.sink > 0 && u.sink < 1), 'sinking').toBe(true);
+    expect(onTime.some((u) => u && u.rise > 0 && u.rise < 1), 'rising').toBe(true);
     expect(onTime.at(-1), 'gone').toBeUndefined();
     expect(atArrivals(TICK_MS / 2), '2×').toEqual(onTime);
     expect(atArrivals(3 * TICK_MS), '⅓×').toEqual(onTime);
@@ -601,24 +635,28 @@ describe('Corpse', () => {
     for (const now of [TICK_MS, 2 * TICK_MS, 10 * TICK_MS]) expect(i.drawnAt(now)).toEqual([]);
   });
 
-  test('a unit dying mid-hop drains and waits at its hop height, then sinks from it, its Slosh draining with its fill', () => {
+  test('a unit dying mid-hop waits at its hop height, its Slosh 0, then rises from it as it would from the floor', () => {
     const quarter = Math.round((HOP_STRIDE * SUB_UNITS) / 4);
-    // At rest, then a quarter of a hop in the Tick it dies.
-    const alive = () => viewUnit({ typeId: 'Mid', health: 60, maxHealth: 120, position: position(0, 0) });
-    const dead = viewUnit({ typeId: 'Mid', health: 0, maxHealth: 120, position: position(quarter, 0) });
-    const at = timeline(motionIntake(), alive, dead);
+    // At rest, then a quarter of a hop in the Tick it dies, or none.
+    const corpse = (moves: number) => {
+      const alive = () => viewUnit({ typeId: 'Mid', health: 60, maxHealth: 120, position: position(0, 0) });
+      const dead = viewUnit({ typeId: 'Mid', health: 0, maxHealth: 120, position: position(moves, 0) });
+      return timeline(motionIntake(), alive, dead);
+    };
+    const [hopping, resting] = [corpse(quarter), corpse(0)];
     const died = (DEATH + 1) * TICK_MS;
     const h = hopY(HOP_K / MID, quarter / SUB_UNITS);
-    expect(at(died - TICK_MS / 2)!.y, 'still rising').toBeLessThan(h);
+    expect(hopping(died - TICK_MS / 2)!.y, 'still rising').toBeLessThan(h);
     // Held as it is at its death, not as last drawn alive.
-    const atDeath = at(died)!;
-    expect(atDeath.y).toBeCloseTo(h, 12);
-    expect(atDeath.tiltX, 'sloshing').not.toBe(0);
-    for (const age of [CORPSE_DRAIN_MS / 2, CORPSE_DRAIN_MS, CORPSE_DRAIN_MS + CORPSE_WAIT_MS]) {
-      const u = at(died + age)!;
-      expect(u.y, `at ${age}`).toBe(atDeath.y);
-      expect(Math.hypot(u.tiltX, u.tiltZ), `at ${age}`).toBeLessThanOrEqual(Math.min(u.fill, 1 - u.fill) + 1e-12);
+    expect(hopping(died)).toMatchObject({ fill: 0, tiltX: ZERO, tiltZ: ZERO });
+    expect(hopping(died)!.y).toBeCloseTo(h, 12);
+    expect(resting(died)!.y).toBe(0);
+    for (let age = 0; age < LONGEST; age += 10) {
+      const [u, rest] = [hopping(died + age), resting(died + age)];
+      if (!u) break;
+      expect(u.y - h, `at ${age}`).toBeCloseTo(rest!.y, 12);
+      expect(u, `at ${age}`).toMatchObject({ fill: 0, tiltX: ZERO, tiltZ: ZERO, stretch: rest!.stretch });
     }
-    for (const k of [0.5, 1 - 1 / CORPSE_SINK_MS]) expect(at(died + CORPSE_DRAIN_MS + CORPSE_WAIT_MS + k * CORPSE_SINK_MS)!.y, `sink at ${k}`).toBeCloseTo(h - k * k, 9);
+    expect(hopping(died + LONGEST), 'dropped').toBeUndefined();
   });
 });

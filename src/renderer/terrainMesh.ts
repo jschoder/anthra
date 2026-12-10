@@ -34,7 +34,7 @@ import {
 import { createTerrainTweens } from './terrainTween';
 
 // Terrain look from the terrain prototype ([41]): plain matte, colour belongs to units only.
-export const FLOOR_COLOUR = Color3.FromHexString('#3a3d42').scale(0.8);
+const FLOOR_COLOUR = Color3.FromHexString('#3a3d42').scale(0.8);
 const BLOCK_COLOUR = Color3.FromHexString('#43464c').scale(1.2);
 const VOID = Color3.FromHexString(VOID_COLOUR);
 

@@ -8,7 +8,7 @@ import { Motion } from './unitVisual';
 export const HOP_K = 3;
 /** Every Hop type visibly hops, however heavy. */
 export const HOP_MIN = 0.05;
-/** At most 0.2: a Corpse sinking from the top of a hop must still end below the Y < 0 clip ([40]). */
+/** The highest hop, in cells. */
 export const HOP_MAX = 0.2;
 /** The distance one hop covers, in cells: a faster unit hops more often. */
 export const HOP_STRIDE = 0.6;

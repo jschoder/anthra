@@ -1,11 +1,9 @@
 import { type ArcRotateCamera, Axis, type Mesh, MultiMaterial, type Scene, ShaderMaterial, ShadowDepthWrapper, SubMesh, Vector3, VertexBuffer } from '@babylonjs/core';
 import type { UnitTypeRegistry } from '../sim/unitType';
 import { type Rgb, rgbOf } from './factionColour';
-import { CORPSE_GREYED } from './corpse';
-import { litFromAbove } from './scene';
+import { CORPSE_ERODE_ORDER, CORPSE_NOISE_SCALE } from './corpse';
 import { keyLightDirection } from './sun';
-import { FLOOR_COLOUR } from './terrainMesh';
-import { type DrawnUnit, INSTANCE_DATA_STRIDE, INSTANCE_DITHER_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_SINK_STRIDE, INSTANCE_TILT_STRIDE, writeInstance } from './drawnUnit';
+import { type DrawnUnit, INSTANCE_CORPSE_STRIDE, INSTANCE_DATA_STRIDE, INSTANCE_DITHER_STRIDE, INSTANCE_MATRIX_STRIDE, INSTANCE_TILT_STRIDE, writeInstance } from './drawnUnit';
 import type { UnitTypeVisual, UnitTypeVisualRegistry } from './unitVisual';
 
 // The unit look chosen in the tea-light-fill prototype ([27]).
@@ -22,8 +20,9 @@ const SIDE_BLEND = 0.5;
 const UNLIT_BRIGHTNESS = 0.62;
 /** Width of the smoothed fill edge, in pixels. */
 const EDGE_WIDTH_PX = 1.5;
-/** What a sinking Corpse's shell greys out to ([40]): the floor as drawn visible and unshadowed. */
-const LIT_FLOOR = litFromAbove(FLOOR_COLOUR);
+/** What a rising Corpse's shell pales toward as it erodes, half way at the end ([55]). */
+const MIST_COLOUR = '#f3f2ef';
+const MIST_BRIGHTNESS = 0.95;
 
 /**
  * Float32 rounding of a vertex on the circle itself. A shape built exactly on the radius-1 circle
@@ -35,13 +34,29 @@ const glsl = (x: number) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
 const glslRgb = (c: Rgb) => `vec3(${c.map(glsl).join(', ')})`;
 
 // No semicolons in GLSL comments: Babylon's shader preprocessor splits on them.
+
+/** Value noise over a hash-without-sine lattice, smoothstepped: the death prototype's ([55]). */
+const NOISE_GLSL = `
+float hash3(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+float vnoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+             mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}`;
+
 const VERTEX = `
 precision highp float;
 attribute vec3 position;
 attribute vec3 normal;
 attribute vec4 unitData;
 attribute vec2 unitTilt;
-attribute float unitSink;
+attribute vec2 unitCorpse;
 attribute vec2 unitDither;
 #include<instancesDeclaration>
 uniform mat4 viewProjection;
@@ -52,17 +67,19 @@ varying vec3 vNormalW;
 varying vec4 vUnit;
 varying vec2 vTilt;
 varying vec3 vSurfaceW;
-varying float vSink;
+varying vec2 vCorpse;
 varying vec2 vDither;
 void main(void) {
 #include<instancesVertex>
   vec4 worldPosition = finalWorld * vec4(position, 1.0);
   vLocal = position;
   vWorld = worldPosition.xyz;
-  vNormalW = normalize(mat3(finalWorld) * normal);
+  // A Corpse is stretched in Y: normals take the inverse transpose, the turn over each axis's scale squared
+  vec3 axisScale = vec3(length(finalWorld[0].xyz), length(finalWorld[1].xyz), length(finalWorld[2].xyz));
+  vNormalW = normalize(mat3(finalWorld) * (normal / (axisScale * axisScale)));
   vUnit = unitData;
   vTilt = unitTilt;
-  vSink = unitSink;
+  vCorpse = unitCorpse;
   vDither = unitDither;
   // The fill surface's normal: that of the plane y / meshHeight = fill + dot(tilt, xz), the Slosh
   vSurfaceW = normalize(mat3(finalWorld) * vec3(-meshHeight * unitTilt.x, 1.0, -meshHeight * unitTilt.y));
@@ -82,11 +99,12 @@ varying vec3 vNormalW;
 varying vec4 vUnit;
 varying vec2 vTilt;
 varying vec3 vSurfaceW;
-varying float vSink;
+varying vec2 vCorpse;
 varying vec2 vDither;
 #include<bayerDitherFunctions>
+${NOISE_GLSL}
 const vec3 EMPTY = ${glslRgb(rgbOf(EMPTY_COLOUR))} * ${glsl(EMPTY_BRIGHTNESS)};
-const vec3 LIT_FLOOR = ${glslRgb([LIT_FLOOR.r, LIT_FLOOR.g, LIT_FLOOR.b])};
+const vec3 MIST = ${glslRgb(rgbOf(MIST_COLOUR))} * ${glsl(MIST_BRIGHTNESS)};
 const float EMPTY_OPACITY = ${glsl(EMPTY_OPACITY)};
 const float EDGE_WIDTH_PX = ${glsl(EDGE_WIDTH_PX)};
 
@@ -98,15 +116,27 @@ vec3 shade(vec3 n, vec3 base) {
   return base * mix(1.0, mix(${glsl(LEFT_TONE)}, ${glsl(RIGHT_TONE)}, t), side) * mix(${glsl(UNLIT_BRIGHTNESS)}, 1.0, lit);
 }
 
+// When a Corpse's shell erodes at mesh-space point p, at relative height h: low first. Noise, ordered top first
+float erodeOrder(vec3 p, float h, float seed) {
+  vec3 q = p * ${glsl(CORPSE_NOISE_SCALE)} + 3.0 * seed * vec3(17.1, 31.7, 23.3);
+  float n = clamp((0.65 * vnoise(q) + 0.35 * vnoise(2.03 * q + 7.7) - 0.2) / 0.6, 0.0, 1.0);
+  return mix(n, 1.0 - h, ${glsl(CORPSE_ERODE_ORDER)});
+}
+
 void main(void) {
   // Mid-Morph the old and the new mesh keep complementary parts of one dither pattern ([35]), so that each
   // pixel shows one of them and both stay in the unsorted groups. The shadow cross-fades the same way
   float dither = bayerDither8(floor(mod(gl_FragCoord.xy, 8.0))) / 64.0;
   if (dither < vDither.x || dither >= vDither.y) discard;
+  // A rising Corpse ([55]): from a tenth of its rise its shell erodes, its shadow too. Over the last tenth both fade out
+  float rise = vCorpse.x;
+  float eroded = clamp((rise - 0.1) / 0.9, 0.0, 1.0);
+  float fade = 1.0 - smoothstep(0.9, 1.0, rise);
+  if (eroded > 0.0 && erodeOrder(vLocal, vLocal.y / meshHeight, vCorpse.y) < 1.1 * eroded - 0.05) discard;
 #ifdef SM_FLOAT
-  // The sun's shadow map, through the ShadowDepthWrapper: the full silhouette at every fill. A sinking
-  // Corpse's fades out with its shell, dithered as Babylon's soft transparent shadows are
-  if (dither >= 1.0 - vSink) discard;
+  // The sun's shadow map, through the ShadowDepthWrapper: the full silhouette at every fill. A Corpse's fades
+  // out with its shell, dithered as Babylon's soft transparent shadows are
+  if (dither >= fade) discard;
 #define SHADOWDEPTH_FRAGMENT
 #endif
   // Height measured from the tilted fill plane (the Slosh), so that the fill line is where h = fill
@@ -128,10 +158,9 @@ void main(void) {
   // The empty part only, blended. Just above the fill line its inner faces fade from the
   // fill-surface colour into the shell (the smoothed back edge)
   if (filled) discard;
-  // A sinking Corpse's shell greys out to the lit floor, never darker, and fades out ([40])
-  float grey = min(1.0, vSink / ${glsl(CORPSE_GREYED)});
-  vec3 c = max(shade(back ? -n : n, mix(EMPTY, LIT_FLOOR * ${glsl(EMPTY_BRIGHTNESS)}, grey)), LIT_FLOOR * grey);
-  float alpha = EMPTY_OPACITY * (1.0 - vSink);
+  // A Corpse's shell pales toward mist as it erodes, and fades out
+  vec3 c = shade(back ? -n : n, mix(EMPTY, MIST, 0.5 * eroded));
+  float alpha = EMPTY_OPACITY * fade;
   float shell = back && fill > 0.0 ? smoothstep(fill, edgeTop, h) : 1.0;
   // Only inside the fade, so that the faction colour never reaches the rest of the shell, not even by rounding
   if (shell < 1.0) {
@@ -191,7 +220,7 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
     }
   });
   const buffers = new Map(
-    [...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0), tilts: new Float32Array(0), sinks: new Float32Array(0), dithers: new Float32Array(0) }]),
+    [...groups.keys()].map((id) => [id, { capacity: 0, matrices: new Float32Array(0), data: new Float32Array(0), tilts: new Float32Array(0), corpses: new Float32Array(0), dithers: new Float32Array(0) }]),
   );
   return {
     groups,
@@ -219,20 +248,20 @@ export function createUnitLayer(scene: Scene, camera: ArcRotateCamera, unitTypes
           b.matrices = new Float32Array(b.capacity * INSTANCE_MATRIX_STRIDE);
           b.data = new Float32Array(b.capacity * INSTANCE_DATA_STRIDE);
           b.tilts = new Float32Array(b.capacity * INSTANCE_TILT_STRIDE);
-          b.sinks = new Float32Array(b.capacity * INSTANCE_SINK_STRIDE);
+          b.corpses = new Float32Array(b.capacity * INSTANCE_CORPSE_STRIDE);
           b.dithers = new Float32Array(b.capacity * INSTANCE_DITHER_STRIDE);
           mesh.thinInstanceSetBuffer('matrix', b.matrices, INSTANCE_MATRIX_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitData', b.data, INSTANCE_DATA_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitTilt', b.tilts, INSTANCE_TILT_STRIDE, false);
-          mesh.thinInstanceSetBuffer('unitSink', b.sinks, INSTANCE_SINK_STRIDE, false);
+          mesh.thinInstanceSetBuffer('unitCorpse', b.corpses, INSTANCE_CORPSE_STRIDE, false);
           mesh.thinInstanceSetBuffer('unitDither', b.dithers, INSTANCE_DITHER_STRIDE, false);
         }
-        list.forEach(({ unit, fadingOut }, k) => writeInstance(unit, fadingOut, b.matrices, b.data, b.tilts, b.sinks, b.dithers, k));
+        list.forEach(({ unit, fadingOut }, k) => writeInstance(unit, fadingOut, b.matrices, b.data, b.tilts, b.corpses, b.dithers, k));
         mesh.thinInstanceCount = list.length;
         mesh.thinInstanceBufferUpdated('matrix');
         mesh.thinInstanceBufferUpdated('unitData');
         mesh.thinInstanceBufferUpdated('unitTilt');
-        mesh.thinInstanceBufferUpdated('unitSink');
+        mesh.thinInstanceBufferUpdated('unitCorpse');
         mesh.thinInstanceBufferUpdated('unitDither');
       }
     },
@@ -278,7 +307,7 @@ function unitMaterial(scene: Scene, name: string, meshHeight: number, seeThrough
     scene,
     { vertexSource: VERTEX, fragmentSource: FRAGMENT },
     {
-      attributes: ['position', 'normal', 'unitData', 'unitTilt', 'unitSink', 'unitDither'],
+      attributes: ['position', 'normal', 'unitData', 'unitTilt', 'unitCorpse', 'unitDither'],
       uniforms: ['world', 'viewProjection', 'meshHeight', 'keyLightW', 'viewDirW', 'screenRightW'],
       defines: seeThrough ? ['SEE_THROUGH'] : [],
       needAlphaBlending: seeThrough,

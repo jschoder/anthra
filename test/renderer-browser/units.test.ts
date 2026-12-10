@@ -1,4 +1,4 @@
-import { type AbstractMesh, Color3, Engine, Matrix, type Mesh, MeshBuilder, type Scene, Vector3 } from '@babylonjs/core';
+import { type AbstractMesh, Color3, Engine, Matrix, type Mesh, MeshBuilder, type Scene, Vector3, VertexBuffer, VertexData } from '@babylonjs/core';
 import { afterEach, describe, expect, test } from 'vitest';
 import { type CameraState, groundAxes } from '../../src/renderer/camera';
 import { type Rgb, factionColours, rgbOf } from '../../src/renderer/factionColour';
@@ -6,7 +6,8 @@ import { VOID_COLOUR, applyCamera, createScene } from '../../src/renderer/scene'
 import { FOG_FADE_MS } from '../../src/renderer/fog';
 import { TERRAIN_CHUNK } from '../../src/renderer/terrain';
 import { createTerrain } from '../../src/renderer/terrainMesh';
-import { CORPSE_GREYED } from '../../src/renderer/corpse';
+import { corpseAt, corpseVariation } from '../../src/renderer/corpse';
+import { pyramidMesh } from '../../src/game/visuals';
 import type { DrawnUnit } from '../../src/renderer/drawnUnit';
 import { createUnitLayer } from '../../src/renderer/units';
 import { Motion, type UnitTypeVisual, type UnitTypeVisualRegistry } from '../../src/renderer/unitVisual';
@@ -143,7 +144,10 @@ const unitAt = (typeId: string, x: number, z: number, fields: Partial<DrawnUnit>
   fill: 0.5,
   tiltX: 0,
   tiltZ: 0,
-  sink: 0,
+  rise: 0,
+  seed: 0,
+  lean: 0,
+  stretch: 1,
   morph: null,
   ...fields,
 });
@@ -454,38 +458,73 @@ describe('unit fill rendering in Chromium', () => {
     expect(differing((await morphing(1)).pixels, (await s.shot([unit])).pixels)).toEqual([]);
   });
 
-  test('CORPSE_GREYED through its sink a Corpse has greyed out to the lit floor: over a visible, unshadowed floor its shell no longer shows', async () => {
-    for (const shape of SHAPES) {
-      const s = stage({ shadows: false });
+  test("a Corpse's stretch keeps its faces' normals: a pyramid stretched twice as tall shades as a pyramid built that tall", async () => {
+    const tall: UnitTypeVisual = {
+      id: 'Tall',
+      motion: Motion.Hop,
+      createMesh: (scene) => {
+        const mesh = pyramidMesh('Tall', scene);
+        mesh.bakeTransformIntoVertices(Matrix.Scaling(1, 2, 1));
+        // Baking turns the normals with the matrix itself: each flat face's own, from its corners, instead.
+        const normals: number[] = [];
+        VertexData.ComputeNormals(mesh.getVerticesData(VertexBuffer.PositionKind), mesh.getIndices(), normals);
+        mesh.setVerticesData(VertexBuffer.NormalKind, normals);
+        return mesh;
+      },
+    };
+    for (const facing of [0, 1]) {
+      const s = stage({ shadows: false, camera: { facing }, unitTypes: { ...shapeTypes(), Tall: fixtureType('Tall') }, visuals: { ...fixtureVisuals, Tall: tall } });
+      const stretched = (await s.shot([unitAt(FixtureShape.Pyramid, 3.5, 3.5, { fill: 1, scale: 0.3, stretch: 2, heading: 300 })])).pixels;
+      const built = (await s.shot([unitAt('Tall', 3.5, 3.5, { fill: 1, scale: 0.3, heading: 300 })])).pixels;
       const empty = (await s.shot([])).pixels;
-      const corpse = async (sink: number) => (await s.shot([unitAt(shape, 3.5, 3.5, { fill: 0, sink })])).pixels;
-      /** Pixels that differ from the empty floor by more than rounding. */
-      const shows = (pixels: Uint8Array) => allPixels().filter((k) => pixelAt(pixels, k).some((c, j) => Math.abs(c - pixelAt(empty, k)[j]!) > 1));
-      expect(shows(await corpse(0)).length, shape).toBeGreaterThan(1000);
-      expect(shows(await corpse(CORPSE_GREYED)), shape).toEqual([]);
+      expect(differing(empty, built).length, `Facing ${facing}: drawn`).toBeGreaterThan(1000);
+      const apart = allPixels().filter((k) => pixelAt(stretched, k).some((c, j) => Math.abs(c - pixelAt(built, k)[j]!) > 2));
+      expect(apart, `Facing ${facing}: pixels shaded apart`).toEqual([]);
     }
   });
 
-  test('a sinking Corpse fades out, its shell and its shadow: half way its shadow is fainter, and at the end it draws nothing', async () => {
+  /** The Corpse of unit 1 dying at rest mid-screen, of `shape`, at rise progress k. */
+  const corpse = (shape: string, k: number) => corpseAt(unitAt(shape, 3.5, 3.5, { fill: 0, scale: 0.3 }), corpseVariation(1), k);
+
+  test('T55.4 mid-rise a Corpse\'s shell shows eroded holes: it covers fewer pixels than at k = 0 at the same stretch, and at its end it draws nothing', async () => {
     for (const shape of SHAPES) {
-      const s = stage();
+      const s = stage({ shadows: false, camera: { cellsVisible: 4 } });
       const empty = (await s.shot([])).pixels;
-      // Held on the floor, to see the fade apart from the sink.
-      const corpse = (sink: number) => s.shot([unitAt(shape, 3.5, 3.5, { fill: 0, sink })]);
-      // As T27.7: off the unit itself (all faction colour at fill 1), its only change is its shadow.
-      const full = (await s.shot([unitAt(shape, 3.5, 3.5, { fill: 1 })])).pixels;
-      const off = allPixels().filter((k) => !hued(pixelAt(full, k), RED));
-      /** How much the shadow darkens the floor, summed. */
-      const darkening = (pixels: Uint8Array) => off.reduce((sum, k) => sum + Math.max(0, luminance(pixelAt(empty, k)) - luminance(pixelAt(pixels, k))), 0);
-      const whole = darkening((await corpse(0)).pixels);
-      const half = darkening((await corpse(0.5)).pixels);
-      expect(whole, shape).toBeGreaterThan(500);
-      expect(half / whole, shape).toBeGreaterThan(0.2);
-      expect(half / whole, shape).toBeLessThan(0.8);
-      expect(differing(empty, (await corpse(1)).pixels), shape).toEqual([]);
-      // Also over remembered floor, which is darker than the lit floor the shell greys to.
-      const dim = stage({ terrain: Array(7).fill(':::::::') });
-      expect(differing((await dim.shot([])).pixels, (await dim.shot([unitAt(shape, 3.5, 3.5, { fill: 0, sink: 1 })])).pixels), `${shape} over remembered floor`).toEqual([]);
+      const covered = async (unit: DrawnUnit) => differing(empty, (await s.shot([unit])).pixels).length;
+      const mid = corpse(shape, 0.5);
+      const whole = await covered({ ...mid, rise: 0 });
+      const eroded = await covered(mid);
+      expect(whole, shape).toBeGreaterThan(1000);
+      expect(eroded, `${shape}: holes`).toBeLessThan(whole);
+      expect(eroded, `${shape}: holes, not gone`).toBeGreaterThan(0.5 * whole);
+      expect(await covered(corpse(shape, 1)), `${shape} at its end`).toBe(0);
+    }
+  });
+
+  test("T55.5 mid-rise a Corpse's shadow on the floor lies farther from its death position than at k = 0, and it is fainter: at its end there is none", async () => {
+    const camera = { cellsVisible: 4 };
+    const [lit, unlit] = [stage({ camera }), stage({ camera, shadows: false })];
+    /** The shadow `unit` casts: how much it darkens each floor pixel, the same frame drawn without shadows against with. */
+    const shadowOf = async (unit: DrawnUnit) => {
+      const [on, off] = [(await lit.shot([unit])).pixels, (await unlit.shot([unit])).pixels];
+      return allPixels().map((k) => Math.max(0, luminance(pixelAt(off, k)) - luminance(pixelAt(on, k))));
+    };
+    /** The shadow's total darkening, and its centre's screen distance from the death position. */
+    const measure = (shadow: number[]) => {
+      const death = lit.project(3.5, 0, 3.5);
+      const total = shadow.reduce((a, b) => a + b, 0);
+      const [sx, sy] = [0, 1].map((axis) => shadow.reduce((a, d, k) => a + d * (axis === 0 ? k % W : H - 1 - Math.floor(k / W)), 0) / total);
+      return { total, distance: Math.hypot(sx! - death.x, sy! - death.y) };
+    };
+    for (const shape of SHAPES) {
+      const atDeath = measure(await shadowOf(corpse(shape, 0)));
+      const mid = corpse(shape, 0.5);
+      const risen = measure(await shadowOf(mid));
+      expect(atDeath.total, shape).toBeGreaterThan(500);
+      expect(risen.distance, `${shape}: farther`).toBeGreaterThan(atDeath.distance + 5);
+      // Stretched, it casts a longer shadow than at k = 0: fainter than at the same stretch uneroded, as T55.4.
+      expect(risen.total, `${shape}: fainter`).toBeLessThan(measure(await shadowOf({ ...mid, rise: 0 })).total);
+      expect(measure(await shadowOf(corpse(shape, 1))).total, `${shape} at its end`).toBe(0);
     }
   });
 });
