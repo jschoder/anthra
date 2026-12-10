@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import type { FromSimWorker, ToSimWorker } from '../../src/browser/protocol';
+import type { ToSimWorker, ViewMessage } from '../../src/browser/protocol';
 import { cell } from '../../src/sim/coords';
 import { packedCellAt } from '../../src/sim/grid';
 import { type ObserverView, TICK_MS } from '../../src/sim/match';
@@ -7,15 +7,15 @@ import type { FactionView } from '../../src/sim/view';
 import { human, levelJson } from '../fixtures/world';
 
 /** A sim Worker, and what it has posted. `viewCount(n)` resolves once it has posted `n` views. */
-function simWorker<View extends FromSimWorker>() {
+function simWorker<View extends ViewMessage['view']>() {
   const worker = new Worker(new URL('../../src/browser/simWorker.ts', import.meta.url), { type: 'module' });
   const views: View[] = [];
   const errors: string[] = [];
   worker.onerror = (e) => errors.push(e.message);
   const viewCount = (n: number) =>
     new Promise<void>((resolve) => {
-      worker.onmessage = (e: MessageEvent<View>) => {
-        views.push(e.data);
+      worker.onmessage = (e: MessageEvent<ViewMessage<View>>) => {
+        views.push(e.data.view);
         if (views.length === n) resolve();
       };
     });
@@ -27,7 +27,7 @@ test('the sim Worker runs the Match on its own Tick clock and posts a pure-data 
   const { worker, views, errors, viewCount, send } = simWorker<ObserverView>();
   try {
     const firstTwo = viewCount(2);
-    send({ type: 'start', level: levelJson(['.#', '..']), config: { factions: [] }, seed: 1, viewer: 'observer' });
+    send({ type: 'start', level: levelJson(['.#', '..']), config: { factions: [] }, seed: 1, viewer: 'observer', ais: [] });
     await firstTwo;
     expect(views.map((v) => v.tick)).toEqual([0, 1]);
     const { grid } = views[1]!;
@@ -53,7 +53,7 @@ test("bound to a faction, the sim Worker posts that faction's view, its grid dat
   try {
     const first = viewCount(2);
     // Neutral, whose Terrain memory starts as the full Grid: no player faction has units to explore with.
-    send({ type: 'start', level: levelJson(['.#', '..'], 1), config: human(1), seed: 1, viewer: 0 });
+    send({ type: 'start', level: levelJson(['.#', '..'], 1), config: human(1), seed: 1, viewer: 0, ais: [] });
     await first;
     const view = views[1]!;
     expect(view.factionId).toBe(0);
@@ -73,7 +73,7 @@ test('T30.4 the sim Worker applies posted inputs at the next Tick in arrival ord
   const { worker, views, errors, viewCount, send } = simWorker<FactionView>();
   try {
     const first = viewCount(2);
-    send({ type: 'start', level: levelJson(['.'], 1), config: human(1), seed: 1, viewer: 1 });
+    send({ type: 'start', level: levelJson(['.'], 1), config: human(1), seed: 1, viewer: 1, ais: [] });
     await first;
     send({ type: 'pause', paused: true });
     await new Promise((resolve) => setTimeout(resolve, 2 * TICK_MS)); // let any view in flight arrive

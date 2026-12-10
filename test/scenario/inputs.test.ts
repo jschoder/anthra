@@ -138,14 +138,17 @@ describe('Inputs phase', () => {
       ['Doctrine with a parameter that is not plain data', 1, doctrine('Other', { range: undefined })],
     ];
 
-    test.each(invalid)('T30.4 in the browser loop an input %s is dropped in the Inputs phase and changes nothing', (_, factionId, input) => {
+    test.each(invalid)('T30.4 in the browser loop an input %s is dropped in the Inputs phase, changes nothing and is reported', (_, factionId, input) => {
       const expected = watchers();
       expected.step(inputs(valid));
       const match = watchers();
       const [id, list] = valid;
       const mixed = factionId === id ? [list[0]!, input as PlayerInput, list[1]!] : list;
-      match.step(factionId === id ? inputs([id, mixed]) : inputs([factionId, [input as PlayerInput]], valid), 'drop');
+      const dropped: [number, number][] = [];
+      const given = factionId === id ? inputs([id, mixed]) : inputs([factionId, [input as PlayerInput]], valid);
+      match.step(given, (f, k) => dropped.push([f, k]));
       expect(match.stateHash()).toBe(expected.stateHash());
+      expect(dropped).toEqual([[factionId, factionId === id ? 1 : 0]]);
     });
 
     test.each(invalid)('by default (headless) an input %s throws, naming its faction and index', (_, factionId, input) => {

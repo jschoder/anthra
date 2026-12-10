@@ -1,5 +1,6 @@
 import { playwright } from '@vitest/browser-playwright';
 import { defineConfig } from 'vitest/config';
+import { browserCommands } from './test/fixtures/browserCommands';
 
 const nodeProject = (name: string, globalSetup?: string) => ({
   test: { name, include: [`test/${name}/**/*.test.ts`], environment: 'node', globalSetup },
@@ -22,6 +23,7 @@ export default defineConfig({
             provider: playwright(),
             headless: true,
             instances: [{ browser: 'chromium' }],
+            commands: browserCommands,
           },
         },
       },

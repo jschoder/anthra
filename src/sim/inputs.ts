@@ -17,8 +17,8 @@ export class InvalidInputError extends Error {
 
 /**
  * The Inputs phase ([30], [31]): the factions' inputs in ascending FactionId, each faction's in the order given, are
- * checked and applied one at a time. An invalid input throws an InvalidInputError, or with `'drop'` is dropped and
- * changes nothing.
+ * checked and applied one at a time. An invalid input throws an InvalidInputError, or with a callback is dropped,
+ * changes nothing and is reported to it.
  */
 export function applyInputs(
   registry: UnitTypeRegistry,
@@ -31,8 +31,9 @@ export function applyInputs(
       try {
         checkInput(registry, state, factionId, input, `faction ${factionId}'s inputs[${k}]`);
       } catch (error) {
-        if (onInvalid === 'drop') continue;
-        throw new InvalidInputError(factionId, (error as Error).message);
+        if (onInvalid === 'throw') throw new InvalidInputError(factionId, (error as Error).message);
+        onInvalid(factionId, k);
+        continue;
       }
       applyInput(registry, state, factionId, input);
     }

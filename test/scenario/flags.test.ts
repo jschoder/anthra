@@ -76,12 +76,12 @@ describe('placing Flags', () => {
       ['a removal with no FlagId', 1, { kind: 'removeFlag' }],
     ];
 
-    test.each(invalid)('%s is dropped in the Inputs phase with drop, and changes nothing', (_, factionId, input) => {
+    test.each(invalid)('%s is dropped in the Inputs phase by a drop callback, and changes nothing', (_, factionId, input) => {
       const expected = afterTick1();
       expected.step(inputs([1, valid]));
       const match = afterTick1();
       const mixed = factionId === 1 ? [valid[0]!, input as PlayerInput, valid[1]!] : valid;
-      match.step(factionId === 1 ? inputs([1, mixed]) : inputs([factionId, [input as PlayerInput]], [1, valid]), 'drop');
+      match.step(factionId === 1 ? inputs([1, mixed]) : inputs([factionId, [input as PlayerInput]], [1, valid]), () => {});
       expect(match.stateHash()).toBe(expected.stateHash());
     });
 

@@ -72,8 +72,11 @@ export type PlayerInput = DoctrineInput | TechInput | PlaceFlagInput | RemoveFla
 /** Each faction's inputs for one Tick, in (arrival or index) order. */
 export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
 
-/** What the Inputs phase does with an invalid input: abort (headless, [31]) or drop it (the browser, [30]). */
-export type OnInvalidInput = 'throw' | 'drop';
+/**
+ * What the Inputs phase does with an invalid input: abort (headless, [31]), or drop it and report its faction and
+ * index to the callback (the browser, [30]), so only applied inputs are stamped.
+ */
+export type OnInvalidInput = 'throw' | ((factionId: FactionId, index: number) => void);
 
 /** The unfiltered view of the whole Match: pure data, owned by no Player. */
 export interface ObserverView {
