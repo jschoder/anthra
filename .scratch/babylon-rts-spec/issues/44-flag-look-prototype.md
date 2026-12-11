@@ -118,3 +118,7 @@ Prototype: [prototypes/flag2.html](../prototypes/flag2.html), a copy of [flags.h
 **Prototype stand-ins, not decisions:** units move in straight lines with a side-step, and "gives up" means blocked for 25 ticks. The real engine uses pathfinding and `moveOutcome` Unreachable ([34](34-pathfinding.md)). Flag lights are capped at 32 in one data texture.
 
 **Tests:** T44.4 in [33](33-testing-strategy-scope.md).
+
+## Amended by 56
+
+[56](56-engage-visible-enemies.md): "get close, then roam" applies only while no enemy is engaged. Every player unit first heads for the nearest visible non-Neutral unit within `CHASE_RANGE` (10 cells) of itself, whatever the Flag's kind, and keeps its assignment. `serveFlag` brings it back once the foe dies, leaves sight or leaves the range.

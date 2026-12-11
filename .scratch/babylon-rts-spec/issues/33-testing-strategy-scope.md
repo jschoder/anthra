@@ -194,7 +194,7 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T44.1 Placing a non-Guard Flag on a `UnitId`, or a Guard Flag on another faction's unit, is dropped in the Inputs phase.
 - T44.2 Placing a Flag on an anchor the faction already flags kills the old Flag, clears its assignees and adds a new Flag with a fresh `FlagId`. Another faction's Flag on the same Cell is untouched.
 - T44.3 `completeFlag` at commit kills the unit's assigned Flag and clears all its assignees. Two assignees completing in one tick kill it once. An unassigned unit's `completeFlag` changes nothing.
-- T44.4 Behaviour contract, every kind: a unit serving a Flag moves toward its anchor until Arrived or Unreachable. After that, every move target lies within `FLAG_ROAM_RANGE` (4 cells) of the anchor, and targets keep changing. An Explore assignee completes its Flag instead.
+- T44.4 Behaviour contract, every kind, while no visible non-Neutral unit is within `CHASE_RANGE` of the unit ([56](56-engage-visible-enemies.md)): a unit serving a Flag moves toward its anchor until Arrived or Unreachable. After that, every move target lies within `FLAG_ROAM_RANGE` (4 cells) of the anchor, and targets keep changing. An Explore assignee completes its Flag instead.
 
 **Factions ([23](23-faction-ownership-model.md), [24](24-faction-color-config.md))**
 - T23.1 A hostile Effect from a Neutral emitter is dropped, including one emitted in the same tick its unit converts.
@@ -266,6 +266,8 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T42.7 Trait directions: for every game UnitType, on random fixture worlds, raising one trait (or the anchor's `charisma` for `considerFlag`) while keeping everything else equal moves each decision in its fixed direction or leaves it unchanged: `courage` (`fogCost`, `dangerCost` and `leaveFlag` don't rise), `sociability` (`crowdCost` doesn't rise, `considerFlag` doesn't turn to decline), `loyalty` (Conversion to Neutral and `leaveFlag` don't rise).
 - T42.8 Doctrine directions: for every game UnitType, on random fixture worlds, moving one Doctrine parameter while keeping everything else equal moves each decision only in the direction the parameter declares, or leaves it unchanged.
 - T42.9 For every pair of game UnitTypes, top-level `UnitState` fields with the same name have the same shape.
+- T56.1 Engage ([56](56-engage-visible-enemies.md)): for every game UnitType, on random fixture worlds, a player unit that is not due to morph and not leaving its Flag, with a visible non-Neutral unit of another faction within `CHASE_RANGE` (10 cells), returns a `moveIntent` toward the nearest such unit's Cell, or keeps it if it already holds that intent. This holds with or without a Flag assignment, and the assignment is kept. Neutral units never count as foes, and a Neutral unit never engages.
+- T56.2 Strike ([56](56-engage-visible-enemies.md)): for every game UnitType, a player unit emits one damage Effect on the nearest visible non-Neutral unit of another faction within its type's reach, every Tick. A Neutral unit never does.
 
 ### 4. Harness
 

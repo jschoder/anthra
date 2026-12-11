@@ -250,6 +250,11 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
   - The body stretches up to 4× its height. 3D noise erodes the shell top first, with no rim. It pales toward mist, with no faction tint, and the shell and its shadow fade over the last 10 %.
   - Per-Corpse variation (timing, height, stretch, drift, sway, spin, noise) is seeded by the UnitId, so replays match.
   - Amends [40](issues/40-death-visual-sink.md), [39](issues/39-unit-motion-visual-hop-roll.md), [41](issues/41-terrain-rendering-prototype.md). CONTEXT: **Corpse** updated. Tests T55.1–5. Engine ticket 28.
+- [56 - Engaging visible enemies](issues/56-engage-visible-enemies.md) — Resolved 2026-12-11. **Every player unit engages, and every type strikes** (Ball 2 / 1500, Pyramid 4 / 2500 are new).
+  - `chase ?? serveFlag ?? role` for every type and every Flag kind. The foe is the nearest visible non-Neutral unit within `CHASE_RANGE` (10 cells) of the unit. Stateless: once the foe is gone or out of range, `serveFlag` brings the unit back. The assignment stays.
+  - Accepted limitations: a Flag has no pull while an enemy is within range, a Pyramid stops producing while it engages, and an Explore Ball can complete its Flag on a stale chase Unreachable.
+  - Fear is deferred to [57](issues/57-fear-gates-engaging.md). Directly controlled types are out of scope, since they conflict with [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md).
+  - Amends [44](issues/44-flag-look-prototype.md), engine ticket 26 decision 7. CONTEXT: **Flag** updated. Tests T56.1–2, T44.4 amended. Engine ticket 29.
 
 ## Not yet specified
 
@@ -261,7 +266,7 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
 - **Resolved** by [43](issues/43-doctrine-change-rate.md), kept here as a revisit note: Doctrine change rate limit. Accepted as an AI speed edge for now ([43](issues/43-doctrine-change-rate.md)). Revisit if the prototype shows that AI flip-switching decides matches. Fallback: a cooldown per faction × UnitType. A fixed delay doesn't limit the rate.
 - Doctrine parameter sets, Flag volumes, and the `flagQuota` formula. These are intentionally deferred until after the first prototype ([22](issues/22-behavior-interface.md)). Flag kinds are set by [44](issues/44-flag-look-prototype.md): Attack, Guard, Persuade, Explore. → [54](issues/54-doctrine-params-flag-volumes-quota.md) (deferred until first prototype)
 - Tech-modified `weight` and `collisionRadius`. Tech may later change both (whether radius derives from weight is open). Deferred by [34](issues/34-pathfinding.md). It has to solve growth into overlap ([ADR 0009](docs/adr/0009-units-never-overlap.md)), the `MAX_STEP`, alignment (`alignOk`) and `MAX_RADIUS` bounds over every Tech state, and radius becoming an Observable field (mesh scale, [29](issues/29-mesh-submesh-customization.md)). → [51](issues/51-tech-modified-weight-radius.md) (blocked by 53)
-- Engaging visible enemies away from the Flag (user, 2026-12-10). A unit heads for a visible non-Neutral enemy even when that takes it away from its Flag for a while. This amends [44](issues/44-flag-look-prototype.md)'s "get close, then roam" and T44.4. Open: which types, the range, what ends the chase, and which kinds. → [56](issues/56-engage-visible-enemies.md)
+- Fear holding a unit back from engaging (user, 2026-12-11). [56](issues/56-engage-visible-enemies.md) made every player unit engage with no gate. Open: gate, shorter range or flight; which of courage, `caution`, Health and the odds count; whether a hurt unit that left its Flag still engages. → [57](issues/57-fear-gates-engaging.md)
 
 ## Out of scope
 

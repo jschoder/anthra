@@ -197,7 +197,7 @@ A faction's standing parameters for one `UnitType` (e.g. "tanks: max cautious").
 _Avoid_: command, order, global config, settings
 
 **Flag**:
-A faction-owned marker with a kind and a volume. The kinds are Attack, Guard, Persuade (win over `Neutral` units) and Explore. Units serving it get as close as they can, then roam within 4 cells of it. It's anchored to a `Cell`. Only a Guard flag may instead be anchored to one of the faction's own units, and then it dies with that unit. A faction holds at most one flag per anchor: placing another there replaces it. Only its own faction sees it, in its `Faction view`, along with its kind, its volume and how many units serve it. Other factions never learn of it directly. It draws units to it through `Recruitment`, and every kind recruits.
+A faction-owned marker with a kind and a volume. The kinds are Attack, Guard, Persuade (win over `Neutral` units) and Explore. Units serving it get as close as they can, then roam within 4 cells of it. A unit that sees an enemy nearby leaves it for a while to fight, and stays assigned. It's anchored to a `Cell`. Only a Guard flag may instead be anchored to one of the faction's own units, and then it dies with that unit. A faction holds at most one flag per anchor: placing another there replaces it. Only its own faction sees it, in its `Faction view`, along with its kind, its volume and how many units serve it. Other factions never learn of it directly. It draws units to it through `Recruitment`, and every kind recruits.
 _Avoid_: command, order, waypoint, rally point, patrol (merged into Guard)
 
 **Flag completion**:
