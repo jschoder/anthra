@@ -14,11 +14,13 @@ import { forcedMorph } from './tech';
 import { UnitTypeId } from './unitTypeId';
 
 // Provisional game content, until Map tickets 51–54: the starter roster's Behaviours and numbers ([22], [34], [35],
-// [42], [44]). Every Behaviour serves its Flag ([44]) and gives it up when hurt, takes Flags by sociability, and deserts
-// to Neutral when neglected. A unit serving no Flag follows its type's role: a Ball scouts, a Cube or a D20 chases the
-// nearest visible enemy, a Pyramid makes Cubes (and takes only Guard Flags). Cubes and D20s hit the nearest enemy in
-// reach, and every player unit slowly heals itself. A Tech decision turns every Cube into a D20. Pyramids, which serve
-// no Flag of their own, are fully loyal. Neutral units only wander (Balls) or stand. No type makes way ([50]).
+// [42], [44], [56]). Before its Flag or role, every player unit heads for the nearest visible enemy within CHASE_RANGE,
+// even away from its Flag ([56]); with none, it serves its Flag ([44]). Every Behaviour gives up its Flag when hurt,
+// takes Flags by sociability, and deserts to Neutral when neglected. A unit with no enemy in range and serving no Flag
+// follows its type's role: a Ball scouts, a Pyramid makes Cubes (and takes only Guard Flags), a Cube or a D20 stands.
+// Every player unit hits the nearest enemy in reach and slowly heals itself. A Tech decision turns every Cube into a
+// D20. Pyramids, which serve no Flag of their own, are fully loyal. Neutral units only wander (Balls) or stand. No type
+// makes way ([50]).
 
 /** Sub-units: the collision radius of each type. */
 const RADIUS: Readonly<Record<UnitTypeId, number>> = {
@@ -34,8 +36,8 @@ const DESERT_TICKS = 600;
 const CROWD_STEP = 100;
 /** How far, in cells, an idle Ball looks for its next spot. */
 const SCOUT_RANGE = 8;
-/** How far, in sub-units, an idle Cube or D20 chases a visible enemy. */
-const CHASE_RANGE = 10_000;
+/** How far, in sub-units, a player unit chases a visible enemy ([56]). */
+export const CHASE_RANGE = 10_000;
 /** A Pyramid makes a Cube while its faction has fewer units than this, and none unassigned within WAIT_RANGE of it. */
 const ARMY_CAP = 30;
 /** Sub-units. */
@@ -45,17 +47,30 @@ const SPAWN_GAP = 50;
 /** A hurt player unit heals itself by 1 on every Tick that is a multiple of this. */
 const REGEN_TICKS = 10;
 
-/** What a unit serving no Flag does: its intent, its type's own UnitState fields, its Effects. */
+/** What a unit does with no enemy in range and no Flag: its intent, its type's own UnitState fields, its Effects. */
 type Role = (unit: Readonly<ViewUnit>, view: BehaviourView, style: PathStyle) => Pick<BehaviourResult, 'moveIntent' | 'state' | 'effects'>;
 
+/** Damage dealt each Tick to the nearest enemy within `reach` sub-units. */
+interface Strike {
+  readonly damage: number;
+  readonly reach: number;
+}
+
+/** Each type's strike ([56]). */
+export const STRIKE: Readonly<Record<UnitTypeId, Strike>> = {
+  [UnitTypeId.Ball]: { damage: 2, reach: 1500 },
+  [UnitTypeId.Cube]: { damage: 3, reach: 2000 },
+  [UnitTypeId.Pyramid]: { damage: 4, reach: 2500 },
+  [UnitTypeId.D20]: { damage: 5, reach: 2500 },
+};
+
 interface Options {
-  /** Damage dealt each Tick to the nearest enemy within `reach` sub-units. */
-  readonly strike?: { readonly damage: number; readonly reach: number };
+  readonly strike: Strike;
   /** The Flag kinds it takes. */
   readonly takes: readonly FlagKind[];
 }
 
-/** A type's Behaviour: `preset` shaded into its PathStyle, and `role` while it serves no Flag. */
+/** A type's Behaviour: `preset` shaded into its PathStyle, and `role` with no enemy in range and no Flag to serve. */
 function gameBehaviour(preset: PathStyle, role: Role, { strike, takes }: Options): Behaviour {
   return {
     update(unit, view) {
@@ -75,7 +90,7 @@ function gameBehaviour(preset: PathStyle, role: Role, { strike, takes }: Options
         result.leaveFlag = true;
         result.moveIntent = null;
       } else {
-        const { state: own, ...wants } = serveFlag(unit, view, style) ?? role(unit, view, style);
+        const { state: own, ...wants } = chase(unit, view, style) ?? serveFlag(unit, view, style) ?? role(unit, view, style);
         Object.assign(result, wants);
         if (own) state = { ...state, ...own };
       }
@@ -84,7 +99,7 @@ function gameBehaviour(preset: PathStyle, role: Role, { strike, takes }: Options
         state = { ...state, neglect };
         if (deserts(unit, neglect)) result.convertToNeutral = true;
         const effects: Effect[] = [];
-        const foe = strike && nearestFoe(unit, view, strike.reach);
+        const foe = nearestFoe(unit, view, strike.reach);
         if (foe) effects.push({ kind: 'damage', target: foe.id, amount: strike.damage });
         if (unit.health < unit.maxHealth && view.tick % REGEN_TICKS === 0) effects.push({ kind: 'heal', target: unit.id, amount: 1 });
         if (effects.length > 0) result.effects = [...(result.effects ?? []), ...effects];
@@ -171,13 +186,19 @@ const scout: Role = (unit, view, style) => {
   return spots.length === 0 ? {} : { moveIntent: { target: spots[view.rng(0) % spots.length]!, style } };
 };
 
-/** A Cube's or a D20's role: a player unit heads for the nearest visible enemy within CHASE_RANGE. */
-const chase: Role = (unit, view, style) => {
+/**
+ * Every type's step before its Flag or role ([56]): a player unit heads for the nearest visible enemy within
+ * CHASE_RANGE, or holds that intent; null with no such enemy, so the Flag or the role decides.
+ */
+function chase(unit: Readonly<ViewUnit>, view: BehaviourView, style: PathStyle): BehaviourResult | null {
   const foe = unit.factionId === NEUTRAL ? undefined : nearestFoe(unit, view, CHASE_RANGE);
-  if (!foe) return {};
+  if (!foe) return null;
   const intent = { target: cellOf(foe.position), style };
   return sameIntent(unit.moveIntent, intent) ? {} : { moveIntent: intent };
-};
+}
+
+/** A Cube's or a D20's role: it stands. */
+const stand: Role = () => ({});
 
 /**
  * A Pyramid's role: a player Pyramid makes a Cube just outside its own circle, in a random direction, or a D20 once its
@@ -234,21 +255,21 @@ export const gameUnitTypes: UnitTypeRegistry = {
   [UnitTypeId.Ball]: gameType(
     UnitTypeId.Ball,
     { weight: 10, maxSpeed: 120, sight: 7, maxHealth: 40, traits: { courage: [200, 700], sociability: [100, 600], loyalty: [300, 900], charisma: [200, 600] } },
-    gameBehaviour({ fogCost: 1000, dangerCost: 300, crowdCost: 100 }, scout, { takes: [FlagKind.Explore, FlagKind.Persuade] }),
+    gameBehaviour({ fogCost: 1000, dangerCost: 300, crowdCost: 100 }, scout, { strike: STRIKE[UnitTypeId.Ball], takes: [FlagKind.Explore, FlagKind.Persuade] }),
   ),
   [UnitTypeId.Cube]: gameType(
     UnitTypeId.Cube,
     { weight: 30, maxSpeed: 80, sight: 5, maxHealth: 120, traits: { courage: [400, 900], sociability: [400, 900], loyalty: [400, 1000], charisma: [200, 700] } },
-    gameBehaviour({ fogCost: 1500, dangerCost: 100, crowdCost: 200 }, chase, { strike: { damage: 3, reach: 2000 }, takes: FIGHTER_FLAGS }),
+    gameBehaviour({ fogCost: 1500, dangerCost: 100, crowdCost: 200 }, stand, { strike: STRIKE[UnitTypeId.Cube], takes: FIGHTER_FLAGS }),
   ),
   [UnitTypeId.Pyramid]: gameType(
     UnitTypeId.Pyramid,
     { weight: 60, maxSpeed: 40, sight: 4, maxHealth: 200, traits: { courage: [100, 500], sociability: [500, 1000], loyalty: [1000, 1000], charisma: [500, 1000] } },
-    gameBehaviour({ fogCost: 3000, dangerCost: 500, crowdCost: 300 }, produce, { takes: [FlagKind.Guard] }),
+    gameBehaviour({ fogCost: 3000, dangerCost: 500, crowdCost: 300 }, produce, { strike: STRIKE[UnitTypeId.Pyramid], takes: [FlagKind.Guard] }),
   ),
   [UnitTypeId.D20]: gameType(
     UnitTypeId.D20,
     { weight: 40, maxSpeed: 70, sight: 6, maxHealth: 240, traits: { courage: [600, 1000], sociability: [300, 800], loyalty: [500, 1000], charisma: [400, 900] } },
-    gameBehaviour({ fogCost: 1200, dangerCost: 50, crowdCost: 200 }, chase, { strike: { damage: 5, reach: 2500 }, takes: FIGHTER_FLAGS }),
+    gameBehaviour({ fogCost: 1200, dangerCost: 50, crowdCost: 200 }, stand, { strike: STRIKE[UnitTypeId.D20], takes: FIGHTER_FLAGS }),
   ),
 };

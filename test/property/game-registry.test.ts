@@ -2,13 +2,18 @@ import { fc, test } from '@fast-check/vitest';
 import { afterAll, describe, expect } from 'vitest';
 import { DOCTRINE_PARAMS, type Decision, type DoctrineParam } from '../../src/game/doctrine';
 import { gameRegistries } from '../../src/game/registries';
+import { CHASE_RANGE, STRIKE } from '../../src/game/roster';
 import { forcedMorph } from '../../src/game/tech';
+import { UnitTypeId } from '../../src/game/unitTypeId';
 import type { BehaviourResult } from '../../src/sim/behaviour';
+import { NEUTRAL } from '../../src/sim/config';
+import { type Position, SUB_UNITS, cell, cellOf, centerOf } from '../../src/sim/coords';
 import type { SimState } from '../../src/sim/match';
 import { TRAIT_MAX, type TraitName } from '../../src/sim/traits';
 import type { Unit, UnitState } from '../../src/sim/unit';
+import type { BehaviourView, ObservableUnit, ViewUnit } from '../../src/sim/view';
 import { type Scene, sceneOf, stateOf } from '../fixtures/scene';
-import { behaviourInputs } from '../fixtures/world';
+import { behaviourInputs, world } from '../fixtures/world';
 
 const registry = gameRegistries.unitTypes;
 const gameTypes = Object.keys(registry);
@@ -75,11 +80,30 @@ const TRAIT_PUSHES: Record<TraitName, Partial<Record<Decision, 1 | -1>>> = {
   charisma: {},
 };
 
+/** Squared distance between two units, in sub-units². */
+const dist2 = (a: { readonly position: Position }, b: { readonly position: Position }) => (a.position.x - b.position.x) ** 2 + (a.position.z - b.position.z) ** 2;
+
+/** The visible player units of other factions nearest `unit` within `range` sub-units: all tied, none out of range. */
+function nearestFoes(unit: ViewUnit, view: BehaviourView, range: number): ObservableUnit[] {
+  const foes = view.visibleOthers.filter((o) => o.factionId !== NEUTRAL && dist2(unit, o) <= range ** 2);
+  const nearest = Math.min(...foes.map((o) => dist2(unit, o)));
+  return foes.filter((o) => dist2(unit, o) === nearest);
+}
+
+/** The UnitIds a result's damage Effects target. */
+const damageTargets = (result: BehaviourResult) => (result.effects ?? []).flatMap((e) => (e.kind === 'damage' ? [e.target] : []));
+
 /** Scenes where T34.22 saw a MoveIntent, over every game type: a guard against a vacuous property. */
 let withIntent = 0;
 afterAll(() => expect(withIntent, 'T34.22 never saw a MoveIntent').toBeGreaterThan(0));
 
 describe.each(gameTypes)('game UnitType %s', (typeId) => {
+  /** Scenes T56.1 and T56.2 checked, by case: guards against vacuous properties. */
+  const checked = { assigned: 0, unassigned: 0, neutralSubject: 0, neutralSeen: 0, struck: 0 };
+  afterAll(() => {
+    for (const [name, n] of Object.entries(checked)) expect(n, `T56 saw no scene with case ${name}`).toBeGreaterThan(0);
+  });
+
   describe.each(Object.entries(TRAIT_PUSHES))('T42.7 raising %s', (trait, pushes) => {
     test.prop([sceneOf(registry, typeId), lowHigh, fc.nat()])(
       'moves each decision in its fixed direction or leaves it unchanged',
@@ -138,6 +162,75 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
       if (second !== undefined) expect(second).toEqual(intent);
     },
   );
+
+  test.prop([sceneOf(registry, typeId)])(
+    'T56.1 a player unit not due to morph or leaving its Flag, with a foe in sight within CHASE_RANGE, heads for the nearest one or holds that intent, and keeps its Flag',
+    (scene) => {
+      const state = stateOf(registry, scene);
+      const { unit, view } = behaviourInputs(registry, state, scene.subjectId, scene.tick);
+      const foes = nearestFoes(unit, view, CHASE_RANGE);
+      fc.pre(unit.factionId !== NEUTRAL && foes.length > 0 && forcedMorph(typeId, view.tech) === undefined);
+      const { behavior } = registry[typeId]!;
+      const result = behavior.update(unit, view);
+      fc.pre(!result.leaveFlag);
+      checked[unit.flagAssignment === null ? 'unassigned' : 'assigned']++;
+      const intent = result.moveIntent === undefined ? unit.moveIntent : result.moveIntent;
+      expect(foes.map((f) => cellOf(f.position))).toContainEqual(intent?.target);
+      expect(result.completeFlag).toBeUndefined();
+      // Holding that intent, as commit leaves it, it keeps it; holding none, it picks that same intent.
+      for (const held of [intent, null]) {
+        Object.assign(state.units.byId.get(scene.subjectId)!, { moveIntent: structuredClone(held), moveOutcome: null });
+        const again = behaviourInputs(registry, state, scene.subjectId, scene.tick);
+        const returned = behavior.update(again.unit, again.view).moveIntent;
+        expect(returned === undefined ? held : returned).toEqual(intent);
+      }
+    },
+  );
+
+  test('T56.1 a foe at CHASE_RANGE is engaged, one just beyond it is not', () => {
+    /** The subject's target, at (0, 0) of a corridor, with a faction-2 Cube `gap` cells down it, seen by a Ball beside it. */
+    const targetWith = (gap: number) => {
+      const units = [
+        { typeId, factionId: 1, position: centerOf(cell(0, 0)) },
+        { typeId: UnitTypeId.Ball, factionId: 1, position: centerOf(cell(0, gap - 1)) },
+        { typeId: UnitTypeId.Cube, factionId: 2, position: centerOf(cell(0, gap)) },
+      ];
+      const { unit, view } = behaviourInputs(registry, world(registry, ['.'.repeat(gap + 1)], 2, units), 1);
+      return registry[typeId]!.behavior.update(unit, view).moveIntent?.target;
+    };
+    const range = CHASE_RANGE / SUB_UNITS;
+    expect(targetWith(range)).toEqual(cell(0, range));
+    expect(targetWith(range + 1)).not.toEqual(cell(0, range + 1));
+  });
+
+  test.prop([sceneOf(registry, typeId)])(
+    'T56.1 T56.2 Neutral units never count as foes, and a Neutral unit never engages or strikes: with every unit it may not engage out of sight, its intent and strikes are the same',
+    (scene) => {
+      const { unit, view } = behaviourInputs(registry, stateOf(registry, scene), scene.subjectId, scene.tick);
+      const foes = view.visibleOthers.filter((o) => unit.factionId !== NEUTRAL && o.factionId !== NEUTRAL);
+      fc.pre(foes.length < view.visibleOthers.length);
+      checked[unit.factionId === NEUTRAL ? 'neutralSubject' : 'neutralSeen']++;
+      const decide = (seen: BehaviourView) => {
+        const result = registry[typeId]!.behavior.update(unit, seen);
+        return { moveIntent: result.moveIntent, struck: damageTargets(result) };
+      };
+      expect(decide({ ...view, visibleOthers: foes })).toEqual(decide(view));
+    },
+  );
+
+  test.prop([sceneOf(registry, typeId)])(
+    "T56.2 a player unit strikes the nearest foe in sight within its type's reach with one damage Effect; a Neutral unit never strikes",
+    (scene) => {
+      const { unit, view } = behaviourInputs(registry, stateOf(registry, scene), scene.subjectId, scene.tick);
+      const struck = damageTargets(registry[typeId]!.behavior.update(unit, view));
+      const foes = unit.factionId === NEUTRAL ? [] : nearestFoes(unit, view, STRIKE[typeId as UnitTypeId].reach);
+      expect(struck).toHaveLength(foes.length === 0 ? 0 : 1);
+      if (foes.length === 0) return;
+      checked.struck++;
+      expect(foes.map((f) => f.id)).toContain(struck[0]);
+    },
+  );
+
   test.prop([sceneOf(registry, typeId)])('T35.11 update returns morph whenever the Tech state demands it', (scene) => {
     const state = stateOf(registry, scene);
     const { unit, view } = behaviourInputs(registry, state, scene.subjectId, scene.tick);

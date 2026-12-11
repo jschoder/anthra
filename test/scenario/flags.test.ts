@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import { gameUnitTypes } from '../../src/game/roster';
 import { serveFlag } from '../../src/game/serveFlag';
 import { UnitTypeId } from '../../src/game/unitTypeId';
+import { NEUTRAL } from '../../src/sim/config';
 import { type Cell, cell, centerOf } from '../../src/sim/coords';
 import { FLAG_ROAM_RANGE, FlagKind, FlagVolume, flagQuota } from '../../src/sim/flags';
 import { type InputsByFaction, type Match, type PlayerInput, createMatch } from '../../src/sim/match';
@@ -369,6 +370,7 @@ describe.each(servants)('T44.4 serving a Flag: %s', (_, gameTypeId) => {
       sightRange: () => 14,
       behavior: {
         update: (unit, view) => {
+          expect(view.visibleOthers.filter((o) => o.factionId !== NEUTRAL), 'T44.4 asks for no foe in sight').toEqual([]);
           const result = base.behavior.update(unit, view);
           if (unit.flagAssignment !== null) {
             seen.push({ tick: view.tick, outcome: unit.moveOutcome, target: result.moveIntent?.target, completes: result.completeFlag === true });
@@ -383,7 +385,8 @@ describe.each(servants)('T44.4 serving a Flag: %s', (_, gameTypeId) => {
   /**
    * A Servant (unit 1) at (0, 0) of an open 10×10 Grid, seeing all of it, serves a Flag of `kind` on (8, 8), or with
    * `onUnit` on an inert unit standing there, or with `walled` on a Blocking (8, 8). Steps `ticks` Ticks: what its
-   * Behaviour saw and returned while it served, and the Flags left.
+   * Behaviour saw and returned while it served, and the Flags left. Faction 1 is alone, so no foe is ever in sight, as
+   * T44.4 asks: a game type would engage one first ([56]).
    */
   const serve = (kind: FlagKind, { onUnit = false, walled = false, ticks = 1000 } = {}) => {
     const seen: Seen[] = [];

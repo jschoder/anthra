@@ -14,7 +14,9 @@ import { type BehaviourView, type ViewUnit, cellAt } from '../sim/view';
  *
  * Stateless, so it can't tell an outcome of its approach from one left over from before it was recruited. Accepted
  * limitations, kept by the starter roster (ticket 26): a recruit already within the range roams at once (an Explore one
- * completes at once), and so does an idle recruit still holding an old Unreachable.
+ * completes at once), and so does an idle recruit still holding an old Unreachable. Nor can it tell its own Unreachable
+ * from a chase's ([56], ticket 29): an Explore assignee whose chase ends Unreachable, its foe gone by the next Tick,
+ * completes its Flag where it stands.
  */
 export function serveFlag(unit: Readonly<ViewUnit>, view: BehaviourView, style: PathStyle): BehaviourResult | null {
   const flag = view.flags.find((f) => f.id === unit.flagAssignment);
