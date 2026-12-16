@@ -1,0 +1,1242 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE, throwaway. The Crown, ticket 59: every player has exactly one crown, the only unit the player steers
+  directly. It follows no Flag. It floats and slowly turns about its own axis. When it is destroyed, that player
+  has lost. Documentation only, not engine code.
+  Plan: two crown looks on one page, switchable with the bottom bar, the ← → keys or the URL hash (#round,
+  #faceted), and three control schemes in the panel (keys 1 2 3, or a hash suffix :select, :steer, :keys, e.g.
+  #round:keys). The crown moves among autonomous units: your escort, a hostile faction with its own crown, and
+  Neutral units.
+  Round 3: the user picked round 2's five-point look (sketch 2) and dropped the rest. Both looks are one hollow
+  crown with thick walls, a band, a gap, and a zigzag top with a point per corner, tuned in the "Crown shape"
+  sliders: faceted with a flat wall per point, or round. A dropdown holds 25 shape presets, each with the feeling it
+  aims for, and Export copies the shown crown's settings as JSON.
+  Picked (user, 2026-12-16): Round with the "Picked" preset, and the float and speed values, are the defaults.
+  Control picked: left-click selects your crown (its ground ring shows), right-click sends it to a Cell, a
+  left-click elsewhere deselects. A crown never moves on its own, but strikes (1 a Tick, reach 1.5 cells) and heals
+  like any unit. When a crown falls, its player loses all control and their Flags go, while their units stay loyal.
+  The last crown standing wins and ends the Match. With two players that is the other crown, so "Keep watching"
+  runs on past the end, to show the loyal units.
+  The unit shader is src/renderer/units.ts (fill, Slosh, rising Corpse) ported to the UMD build of the same Babylon
+  version (9.38.1), without the Morph dither. Hop and Slosh are src/renderer/motion.ts. A Corpse rises as in
+  ticket 55 (corpse.ts), without the per-unit variation. Floor, blocks, light and shadow as in death.html.
+  Not the game: no Ticks, no fog, no real Flags. The "Guard Flag on the crown" toggle fakes one: your units stay
+  within 4 cells of your crown. Positions are floats, paths a plain grid A*, collision a push-apart. A unit with no
+  Flag roams around its home, not around itself, so the demo stays put. CHASE_RANGE is 6 cells, not 10. Unit
+  numbers are the starter roster's, with damage scaled by the Combat speed slider.
+  Local test hooks (not part of the design): ?destroy=<ms> destroys your crown at that clock time, ?freeze=<ms>
+  pauses at that time, ?cells=<n> sets the zoom, ?follow=1 starts with the camera on your crown.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crown prototype</title>
+<meta name="claude:search" content="A 3D prototype of a player-controlled crown unit in a minimalist RTS. A floating, slowly turning crown in its faction colour moves among small geometric units on a dark floor. Two crown shapes (faceted and round) and three control schemes (click a cell, hold to steer, WASD) can be switched, sliders tune points, wall thickness, hover, bob, spin and lean, and the game is lost when the crown is destroyed.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap">
+<style>
+  /* VOICE: a quiet tuning bench, the scene does the talking
+     IDEA: the game's own view, with a lab panel and a variant switcher bolted on
+     PICTURE: the full-screen isometric scene with your crown and its escort in it
+     COLOUR and TYPE: the game's void and anthracite, one red accent, Inter and IBM Plex Mono as in the earlier prototypes
+     LAYOUT: canvas fills the screen, panel top-left, switcher bottom-centre */
+  :root {
+    --void: #141518; --panel: #1d1f23ee; --field: #0e0f11; --line: #34373d;
+    --fg: #e6e3dc; --muted: #8e9198; --accent: #e0352b;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--void); color: var(--fg); font: 13px/1.45 var(--sans); overflow: hidden; }
+  #view { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font: 13px var(--mono); pointer-events: none; }
+  .panel {
+    position: absolute; left: 16px; top: 16px;
+    width: min(330px, calc(100% - 32px)); max-height: calc(100% - 110px); overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px;
+    backdrop-filter: blur(6px);
+  }
+  .panel summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+  .panel summary::after { content: "–"; color: var(--muted); }
+  .panel:not([open]) summary::after { content: "+"; }
+  .body { display: grid; gap: 14px; padding-top: 12px; }
+  fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+  legend { font-size: 11px; color: var(--muted); padding: 0 0 6px; border-bottom: 1px solid var(--line); width: 100%; }
+  [hidden] { display: none !important; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; }
+  .row label { font-size: 12px; }
+  .row input[type=number] {
+    width: 70px; font: 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right;
+    color: var(--fg); background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px;
+  }
+  .row input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .actions button {
+    flex: 1 1 40%; font: 500 12px var(--sans); color: var(--fg); min-height: 32px;
+    background: transparent; border: 1px solid var(--line); border-radius: 4px; cursor: pointer;
+  }
+  .actions.three button { flex-basis: 28%; }
+  .actions button[aria-pressed=true] { border-color: var(--fg); background: #ffffff10; }
+  .row select {
+    max-width: 200px; font: 12px var(--sans); color: var(--fg);
+    background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 3px 4px;
+  }
+  .feeling { font-size: 12px; line-height: 1.5; margin: 0; min-height: 1.5em; }
+  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .about { font-size: 12px; line-height: 1.5; }
+  .about b { font-weight: 600; }
+  .about p { margin: 0 0 6px; }
+  .hint { font-size: 11px; color: var(--muted); }
+  #stats { font: 11px/1.5 var(--mono); color: var(--muted); white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+  .switcher {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 4px; padding: 4px;
+    background: #f3f2ef; color: #141518; border-radius: 999px; box-shadow: 0 6px 24px #0008;
+    font: 500 13px var(--sans); white-space: nowrap;
+  }
+  .switcher button {
+    width: 40px; height: 40px; border: 0; border-radius: 50%; background: transparent; color: inherit;
+    font: 600 18px var(--sans); cursor: pointer;
+  }
+  .switcher button:hover { background: #0000000f; }
+  .switcher span { padding: 0 10px; min-width: 210px; text-align: center; }
+  .switcher kbd { font: 11px var(--mono); color: #5b5e66; }
+  #over { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+  #over .card {
+    pointer-events: auto; text-align: center; padding: 20px 28px; min-width: 260px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px; backdrop-filter: blur(6px);
+  }
+  #over b { display: block; font: 600 22px var(--sans); margin-bottom: 4px; }
+  #over p { margin: 0 0 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="3D scene with a floating crown among units"></canvas>
+<div id="loading">Loading Babylon.js…</div>
+
+<details class="panel" id="panel" open>
+  <summary>The Crown (ticket 59)</summary>
+  <div class="body">
+    <div class="about" id="about"></div>
+    <fieldset>
+      <legend>Control (keys 1 2 3)</legend>
+      <div class="actions three" id="schemes"></div>
+      <div class="hint" id="schemeHow"></div>
+    </fieldset>
+    <div class="actions">
+      <button id="damage" type="button">Damage crown 25 %</button>
+      <button id="heal" type="button">Heal crown</button>
+      <button id="destroy" type="button">Destroy crown</button>
+      <button id="reset" type="button">Reset match</button>
+      <button id="guard" type="button" aria-pressed="true">Guard Flag on crown</button>
+      <button id="follow" type="button" aria-pressed="false">Camera follows (F)</button>
+      <button id="pause" type="button" aria-pressed="false">Pause (space)</button>
+    </div>
+    <div class="hint">Wheel zooms, Q / E rotate, ← → switch the look. WASD pans the camera, except in the WASD scheme. The browser's menu is off on the scene, for the right-click.</div>
+    <div id="controls" class="body" style="padding:0"></div>
+    <div id="stats" aria-live="off"></div>
+  </div>
+</details>
+
+<div class="switcher" role="group" aria-label="Crown look">
+  <button id="prev" type="button" aria-label="Previous look">‹</button>
+  <span id="variantLabel"></span>
+  <button id="next" type="button" aria-label="Next look">›</button>
+</div>
+
+<div id="over" hidden>
+  <div class="card">
+    <b id="overTitle"></b>
+    <p id="overText"></p>
+    <div class="actions">
+      <button id="overReset" type="button">Reset match</button>
+      <button id="overHide" type="button">Keep watching</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/babylonjs@9.38.1/babylon.js"></script>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  $('loading').remove();
+  const B = BABYLON;
+
+  // ---- Looks: each a different idea of what makes it a crown
+  // Both looks are presets of crownShape() below, in units of the top's radius. Each keeps its own slider values
+  const LOOKS = [
+    { key: 'round', label: 'A: Round', preset: 'Picked', shape: { points: 7, base: 0.85, notch: 0.45, peak: 0.9, band: 0, gap: 0, thick: 0.2 },
+      how: 'Picked 2026-12-16 (ticket 59). A round wall whose sides shade smoothly, like the ball. The top runs straight from point to notch.',
+      cost: 'More points than Faceted: the wall needs segments to look round.' },
+    { key: 'faceted', label: 'B: Faceted', shape: { points: 5, base: 0.9, notch: 0.3, peak: 0.6, band: 0.14, gap: 0.1, thick: 0.15 },
+      how: 'Round 2\'s five points (sketch 2), with thick walls: a flat wall between two points, a notch mid-wall, over a separate band. An odd number of points shows every point from every side.',
+      cost: 'Flat faces, like the other units. 8 points per crown point, 4 more for the band.' },
+  ];
+
+  // ---- Shape presets for the dropdown: name, look, then points, thick, base, notch, peak, band, gap, and the feeling
+  const PRESETS = [
+    ['Picked', 'round', 7, 0.2, 0.85, 0.45, 0.9, 0, 0, 'The user\'s pick, 2026-12-16 (ticket 59).'],
+    ['Royal', 'round', 5, 0.15, 0.9, 0.3, 0.6, 0.14, 0.1, 'Balanced and classic, trustworthy: the neutral monarch.'],
+    ['Tyrant', 'faceted', 7, 0.06, 0.75, 0.15, 1.1, 0.08, 0.05, 'Thin tall spikes from a narrow base: aggressive, menacing, cruel.'],
+    ['Toy king', 'round', 5, 0.3, 1, 0.3, 0.72, 0.2, 0.06, 'Chunky and soft: friendly, playful, harmless.'],
+    ['Warlord', 'faceted', 5, 0.3, 0.95, 0.15, 0.75, 0.3, 0.02, 'A heavy band and blunt slabs: brutal, primitive, unbreakable.'],
+    ['Elven circlet', 'round', 9, 0.03, 1, 0.12, 0.35, 0.05, 0.25, 'Fine, many small points, the band floating far below: delicate, magical.'],
+    ['Emperor', 'faceted', 5, 0.1, 0.8, 0.55, 1.4, 0.1, 0.08, 'Tall and flared: proud, dominant, authoritarian.'],
+    ['Tulip', 'round', 7, 0.08, 0.6, 0.25, 0.8, 0.06, 0.15, 'A strong flare like a flower: graceful, elegant.'],
+    ['Fortress', 'faceted', 9, 0.2, 1, 0.45, 0.6, 0.15, 0.02, 'Upright, with shallow teeth like battlements: defensive, steadfast.'],
+    ['Humble', 'round', 5, 0.12, 1, 0.05, 0.2, 0, 0, 'A low ring with no band: modest, monk-like, quiet. The weakest silhouette.'],
+    ['Sun king', 'round', 11, 0.05, 0.55, 0.1, 0.7, 0.1, 0.1, 'Sharp points fanning out: radiant, divine, triumphant.'],
+    ['Jester', 'round', 3, 0.08, 0.6, 0.1, 1.2, 0.1, 0.12, 'Three tall curling points: whimsical, mocking, unpredictable.'],
+    ['Frost', 'faceted', 11, 0.04, 0.9, 0.05, 0.9, 0.04, 0.2, 'A ring of thin icicles over a hairline band: cold, sharp, aloof.'],
+    ['Viking', 'round', 3, 0.2, 1, 0.15, 0.8, 0.3, 0.02, 'Thick and lopsided, a heavy band: rough, raiding, weathered.'],
+    ['Heirloom', 'faceted', 5, 0.2, 1, 0, 0.25, 0.3, 0, 'A heavy band with small teeth on top: old money, understated, dignified.'],
+    ['Usurper', 'faceted', 5, 0.05, 0.7, 0.4, 0.9, 0.04, 0.3, 'Thin and flared, its band drifting far below: uneasy, ill-fitting, stolen.'],
+    ['Gilded', 'round', 11, 0.18, 1, 0.4, 0.55, 0.22, 0.04, 'Many small teeth on a thick body: rich, comfortable, decadent.'],
+    ['Cathedral', 'faceted', 7, 0.1, 1, 0.75, 1.3, 0.12, 0.06, 'A tall wall with tall points: solemn, sacred, reaching up.'],
+    ['Thorns', 'round', 11, 0.06, 0.9, 0, 0.6, 0, 0, 'Points straight from the base, no band: suffering, martyrdom, sinister.'],
+    ['Monolith', 'faceted', 5, 0.4, 1, 0.6, 0.8, 0.4, 0, 'One thick block with a shallow crown cut in: ancient, immovable.'],
+    ['Clockwork', 'round', 12, 0.25, 1, 0.3, 0.42, 0.2, 0.03, 'A gear: mechanical, precise, industrious.'],
+    ['Lotus', 'round', 5, 0.06, 0.45, 0.4, 1, 0.05, 0.1, 'Wide petals opening from a narrow base: serene, spiritual, open.'],
+    ['Hydra', 'faceted', 11, 0.06, 0.8, 0.5, 1.5, 0.08, 0.06, 'A crowd of tall spikes: chaotic, overwhelming, hungry.'],
+    ['Forge king', 'faceted', 7, 0.3, 1, 0.5, 0.65, 0.35, 0, 'Squat and thick, the band fused on: sturdy, hard-working, stubborn.'],
+    ['Ghost', 'round', 5, 0.02, 0.85, 0.25, 0.9, 0.02, 0.3, 'Paper-thin, a band of a hair far below: haunting, fragile, fading.'],
+    ['Star', 'faceted', 5, 0.06, 0.4, 0, 0.6, 0.06, 0.12, 'Five points splayed out, a star from above: heroic, shining, iconic.'],
+  ].map(([name, look, points, thick, base, notch, peak, band, gap, feeling]) => ({ name, look, shape: { points, thick, base, notch, peak, band, gap }, feeling }));
+
+  // ---- Control schemes: how the player gives the crown its one kind of order
+  const SCHEMES = [
+    { key: 'select', label: 'Select, right-click',
+      how: 'Picked. Left-click your crown to select it: its ground ring shows. Right-click the floor: the selected crown paths to that Cell at full speed and stops in it. Left-click anywhere else deselects it. Engine fit: selection is UI only. The right-click is a new Player input that sets the crown\'s MoveIntent. Pathing, arrival and Unreachable stay as they are.' },
+    { key: 'steer', label: 'Hold to steer',
+      how: 'Hold the left button: the crown heads straight for the cursor, slides along walls and stops when you let go. Engine fit: a direction input every Tick, outside MoveIntent and Pathing.' },
+    { key: 'keys', label: 'WASD drives',
+      how: 'WASD moves the crown in screen directions, and the camera follows it. In the game WASD pans the camera, so this takes the keys from it. Engine fit: as Hold to steer.' },
+  ];
+
+  // ---- Parameters: [group, key, label, min, max, step, default]
+  const PARAMS = [
+    ['shape', 'points', 'Points',                                3,    12,  1,    7],
+    ['shape', 'thick', 'Wall thickness',                         0.02, 0.4, 0.01, 0.2],
+    ['shape', 'base',  'Base width (× the top\'s)',              0.4,  1,   0.01, 0.85],
+    ['shape', 'notch', 'Notch height',                           0,    1.5, 0.01, 0.45],
+    ['shape', 'peak',  'Point height',                           0.1,  2,   0.01, 0.9],
+    ['shape', 'band',  'Band height (0 = no band)',              0,    0.5, 0.01, 0],
+    ['shape', 'gap',   'Gap above the band',                     0,    0.3, 0.01, 0],
+    ['look', 'hover',  'Hover: gap under the crown (cells)',      0,    1.5, 0.01, 0.1],
+    ['look', 'bob',    'Bob up and down (cells)',                 0,    0.3, 0.005, 0],
+    ['look', 'bobS',   'Bob period (s)',                          0.5,  6,   0.1,  2.6],
+    ['look', 'spinS',  'Seconds per turn (0 = no turn)',          0,    30,  0.5,  30],
+    ['look', 'wobble', 'Wobble (°)',                              0,    15,  0.5,  0],
+    ['look', 'bank',   'Lean into motion (° at full speed)',      0,    25,  0.5,  3],
+    ['look', 'size',   'Collision radius (cells)',                0.2,  0.45, 0.01, 0.4],
+    ['move', 'speed',  'Crown MaxSpeed (cells/s)',                0.2,  2,   0.05, 0.3],
+    ['move', 'accel',  'Crown acceleration (cells/s²)',           0.5,  10,  0.1,  1],
+    ['move', 'crownHp', 'Crown MaxHealth',                        50,   1000, 10,  300],
+    ['move', 'combat', 'Combat speed (× the roster\'s damage)',   0,    1,   0.01, 0.3],
+    ['move', 'timeScale', 'Time scale',                           0.05, 2,   0.05, 1],
+  ];
+  const P = {}, setParam = {};
+  let shapeDirty = false;
+  const sets = { shape: document.createElement('fieldset'), look: document.createElement('fieldset'), move: document.createElement('fieldset') };
+  {
+    sets.shape.innerHTML = '<legend>Crown shape, per look (× the top\'s radius)</legend>';
+    sets.look.innerHTML = '<legend>Crown look, every variant</legend>';
+    sets.move.innerHTML = '<legend>Movement and combat</legend>';
+    $('controls').append(sets.shape, sets.look, sets.move);
+    sets.shape.insertAdjacentHTML('beforeend', `<div class="row"><label for="preset">Preset</label><select id="preset">
+      <option value="" disabled>Custom</option>${PRESETS.map((p, i) => `<option value="${p.name}">${i} ${p.name} (${p.look})</option>`).join('')}
+      </select></div><p class="feeling" id="feeling" aria-live="polite"></p>`);
+    for (const [group, key, label, min, max, step, def] of PARAMS) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `<label for="p_${key}_n">${label}</label>
+        <input id="p_${key}_n" type="number" step="any" value="${def}" inputmode="decimal">
+        <input id="p_${key}" type="range" min="${min}" max="${max}" step="${step}" value="${def}" aria-label="${label}">`;
+      sets[group].appendChild(row);
+      const range = row.querySelector('input[type=range]');
+      const num = row.querySelector('input[type=number]');
+      const set = (x, from) => {
+        if (!Number.isFinite(x)) return;
+        P[key] = x;
+        if (from !== range) range.value = x;
+        if (from !== num) num.value = +x.toFixed(4);
+        // A shape value belongs to the shown look, which keeps it while you switch
+        if (group === 'shape' && from) { LOOKS[lookIndex].shape[key] = x; LOOKS[lookIndex].edited = true; shapeDirty = true; syncPreset(); }
+      };
+      setParam[key] = set;
+      range.addEventListener('input', () => set(Number(range.value), range));
+      num.addEventListener('input', () => { if (num.value !== '') set(Number(num.value), num); });
+      num.addEventListener('change', () => { if (num.value === '') num.value = P[key]; });
+      P[key] = def;
+    }
+    sets.shape.insertAdjacentHTML('beforeend', '<div class="actions"><button id="export" type="button">Export: copy as JSON</button></div>');
+  }
+
+  // ---- Look constants (src/renderer/units.ts, scene.ts, terrainMesh.ts, sun.ts, camera.ts, corpse.ts)
+  const hex = (h) => B.Color3.FromHexString(h);
+  const EMPTY_HEX = '#e6e3dc', EMPTY_BRIGHTNESS = 0.9, EMPTY_OPACITY = 0.25;
+  const LEFT_TONE = 0.85, RIGHT_TONE = 0.6, SIDE_BLEND = 0.5, UNLIT_BRIGHTNESS = 0.62, EDGE_WIDTH_PX = 1.5;
+  const MIST_HEX = '#f3f2ef', MIST_BRIGHTNESS = 0.95;
+  const CORPSE_WAIT_MS = 200, CORPSE_RISE_MS = 1600, CORPSE_RISE_HEIGHT = 1.2, CORPSE_STRETCH = 3, WIND_DRIFT = 0.25;
+  const CORPSE_ERODE_ORDER = 0.45, CORPSE_NOISE_SCALE = 2.2;
+  const WIND = { x: 1 / Math.hypot(1, 0.35), z: 0.35 / Math.hypot(1, 0.35) };
+  const VOID = hex('#141518');
+  const FLOOR_COLOUR = hex('#3a3d42').scale(0.8);
+  const BLOCK_COLOUR = hex('#43464c').scale(1.2);
+  const LIGHT_COLOUR = hex('#c9ccd4');
+  const ISOMETRIC_TILT_BETA = Math.PI / 2 - Math.atan(1 / Math.SQRT2);
+  const CAMERA_INITIAL_ALPHA = -3 * Math.PI / 4;
+  const SUN_ELEVATION = 35 * Math.PI / 180, SUN_DIRECTION = 195 * Math.PI / 180, KEY_LIGHT_TILT = 0.6;
+  /** Neutral, yours, theirs: levels/demo.match.json. */
+  const FACTION_HEX = ['#f3f2ef', '#e4572e', '#2e86e4'];
+  const FACTIONS = FACTION_HEX.map(hex);
+  const YOU = 1, THEM = 2, NEUTRAL = 0;
+  const ROTATE_MS = 250;
+  const glsl = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
+  const glslRgb = (c) => `vec3(${glsl(c.r)}, ${glsl(c.g)}, ${glsl(c.b)})`;
+
+  const sunDirection = (alpha) => {
+    const az = SUN_DIRECTION + alpha - CAMERA_INITIAL_ALPHA;
+    return new B.Vector3(Math.cos(az) * Math.cos(SUN_ELEVATION), -Math.sin(SUN_ELEVATION), Math.sin(az) * Math.cos(SUN_ELEVATION));
+  };
+  const keyLightDirection = (alpha) => {
+    const s = sunDirection(alpha), hz = Math.hypot(s.x, s.z);
+    return new B.Vector3(-s.x / hz * KEY_LIGHT_TILT, 1, -s.z / hz * KEY_LIGHT_TILT).normalize();
+  };
+
+  // ---- Unit shader: units.ts without the Morph dither. No semicolons in GLSL comments.
+  const NOISE_GLSL = `
+float hash3(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+float vnoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash3(i), hash3(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 0.0)), hash3(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+             mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}`;
+  const EMPTY = hex(EMPTY_HEX).scale(EMPTY_BRIGHTNESS), MIST = hex(MIST_HEX).scale(MIST_BRIGHTNESS);
+  const UNIT_VERTEX = `
+precision highp float;
+attribute vec3 position;
+attribute vec3 normal;
+attribute vec4 unitData;
+attribute vec2 unitTilt;
+attribute vec2 unitCorpse;
+#include<instancesDeclaration>
+uniform mat4 viewProjection;
+uniform float meshHeight;
+varying vec3 vLocal;
+varying vec3 vWorld;
+varying vec3 vNormalW;
+varying vec4 vUnit;
+varying vec2 vTilt;
+varying vec3 vSurfaceW;
+varying vec2 vCorpse;
+void main(void) {
+#include<instancesVertex>
+  vec4 worldPosition = finalWorld * vec4(position, 1.0);
+  vLocal = position;
+  vWorld = worldPosition.xyz;
+  // A Corpse is stretched in Y: normals take the inverse transpose, the turn over each axis's scale squared
+  vec3 axisScale = vec3(length(finalWorld[0].xyz), length(finalWorld[1].xyz), length(finalWorld[2].xyz));
+  vNormalW = normalize(mat3(finalWorld) * (normal / (axisScale * axisScale)));
+  vUnit = unitData;
+  vTilt = unitTilt;
+  vCorpse = unitCorpse;
+  // The fill surface's normal: that of the plane y / meshHeight = fill + dot(tilt, xz), the Slosh
+  vSurfaceW = normalize(mat3(finalWorld) * vec3(-meshHeight * unitTilt.x, 1.0, -meshHeight * unitTilt.y));
+  gl_Position = viewProjection * worldPosition;
+}`;
+
+  const UNIT_FRAGMENT = `
+#extension GL_OES_standard_derivatives : enable
+precision highp float;
+uniform float meshHeight;
+uniform vec3 keyLightW;
+uniform vec3 viewDirW;
+uniform vec3 screenRightW;
+varying vec3 vLocal;
+varying vec3 vWorld;
+varying vec3 vNormalW;
+varying vec4 vUnit;
+varying vec2 vTilt;
+varying vec3 vSurfaceW;
+varying vec2 vCorpse;
+#include<bayerDitherFunctions>
+${NOISE_GLSL}
+const vec3 EMPTY = ${glslRgb(EMPTY)};
+const vec3 MIST = ${glslRgb(MIST)};
+const float EMPTY_OPACITY = ${glsl(EMPTY_OPACITY)};
+const float EDGE_WIDTH_PX = ${glsl(EDGE_WIDTH_PX)};
+
+vec3 shade(vec3 n, vec3 base) {
+  float t = smoothstep(-${glsl(SIDE_BLEND)}, ${glsl(SIDE_BLEND)}, dot(n, screenRightW));
+  float side = sqrt(max(1.0 - n.y * n.y, 0.0));
+  float lit = max(dot(n, keyLightW), 0.0);
+  return base * mix(1.0, mix(${glsl(LEFT_TONE)}, ${glsl(RIGHT_TONE)}, t), side) * mix(${glsl(UNLIT_BRIGHTNESS)}, 1.0, lit);
+}
+
+float erodeOrder(vec3 p, float h, float seed) {
+  vec3 q = p * ${glsl(CORPSE_NOISE_SCALE)} + 3.0 * seed * vec3(17.1, 31.7, 23.3);
+  float n = clamp((0.65 * vnoise(q) + 0.35 * vnoise(2.03 * q + 7.7) - 0.2) / 0.6, 0.0, 1.0);
+  return mix(n, 1.0 - h, ${glsl(CORPSE_ERODE_ORDER)});
+}
+
+void main(void) {
+  float dither = bayerDither8(floor(mod(gl_FragCoord.xy, 8.0))) / 64.0;
+  // A rising Corpse: from a tenth of its rise its shell erodes, its shadow too. Over the last tenth both fade out
+  float rise = vCorpse.x;
+  float eroded = clamp((rise - 0.1) / 0.9, 0.0, 1.0);
+  float fade = 1.0 - smoothstep(0.9, 1.0, rise);
+  if (eroded > 0.0 && erodeOrder(vLocal, vLocal.y / meshHeight, vCorpse.y) < 1.1 * eroded - 0.05) discard;
+#ifdef SM_FLOAT
+  if (dither >= fade) discard;
+#define SHADOWDEPTH_FRAGMENT
+#endif
+  float h = vLocal.y / meshHeight - dot(vTilt, vLocal.xz);
+  vec3 surface = normalize(vSurfaceW);
+  vec3 colour = vUnit.rgb;
+  float fill = vUnit.a;
+  float edgeTop = fill + EDGE_WIDTH_PX * fwidth(h);
+  if (vWorld.y < -0.001 - fwidth(vWorld.y)) discard;
+  vec3 n = normalize(vNormalW);
+  bool back = dot(n, viewDirW) < 0.0;
+  bool filled = fill >= 1.0 || (fill > 0.0 && h <= fill);
+#ifdef SEE_THROUGH
+  if (filled) discard;
+  vec3 c = shade(back ? -n : n, mix(EMPTY, MIST, 0.5 * eroded));
+  float alpha = EMPTY_OPACITY * fade;
+  float shell = back && fill > 0.0 ? smoothstep(fill, edgeTop, h) : 1.0;
+  if (shell < 1.0) {
+    alpha = mix(1.0, EMPTY_OPACITY, shell);
+    c = mix(shade(surface, colour), c * EMPTY_OPACITY, shell) / alpha;
+  }
+  gl_FragColor = vec4(c, alpha);
+#else
+  float edge = 0.0;
+  if (!filled) {
+    if (back || fill <= 0.0 || h > edgeTop) discard;
+    edge = smoothstep(fill, edgeTop, h);
+  }
+  gl_FragColor = vec4(mix(shade(back ? surface : n, colour), shade(surface, colour), edge), 1.0);
+#endif
+}`;
+
+  // ---- Engine, scene, camera, lights (scene.ts)
+  const canvas = $('view');
+  const engine = new B.Engine(canvas, true, { stencil: false }, true);
+  const scene = new B.Scene(engine);
+  scene.clearColor = new B.Color4(VOID.r, VOID.g, VOID.b, 1);
+  scene.skipPointerMovePicking = true;
+  const W = 24;
+  const query = new URLSearchParams(location.search);
+  const cam = new B.ArcRotateCamera('cam', CAMERA_INITIAL_ALPHA, ISOMETRIC_TILT_BETA, 1000, new B.Vector3(4.5, 0, 4.5), scene);
+  cam.mode = B.Camera.ORTHOGRAPHIC_CAMERA;
+  cam.minZ = 1; cam.maxZ = 2000;
+  let cellsVisible = Number(query.get('cells')) || 14, facing = 0, turnFrom = 0, turnT = 1;
+  let camX = 6, camZ = 6;
+
+  const hemi = new B.HemisphericLight('hemi', new B.Vector3(0, 1, 0), scene);
+  hemi.intensity = 0.42; hemi.diffuse = LIGHT_COLOUR; hemi.groundColor = hex('#1a1b1f'); hemi.specular = B.Color3.Black();
+  const sun = new B.DirectionalLight('sun', B.Vector3.Down(), scene);
+  sun.intensity = 0.55; sun.specular = B.Color3.Black();
+  sun.autoUpdateExtends = false; sun.autoCalcShadowZBounds = false; sun.shadowOrthoScale = 0;
+  sun.shadowMinZ = 1; sun.shadowMaxZ = 80;
+  const shadows = new B.ShadowGenerator(2048, sun);
+  shadows.usePercentageCloserFiltering = true;
+  shadows.filteringQuality = B.ShadowGenerator.QUALITY_HIGH;
+  shadows.darkness = 1 - 0.45;
+  shadows.bias = 0.0002;
+  shadows.normalBias = 0;
+  const side = new B.DirectionalLight('side', B.Vector3.Down(), scene);
+  side.intensity = 0.1; side.diffuse = LIGHT_COLOUR; side.specular = B.Color3.Black();
+
+  // ---- Floor and blocks
+  const floor = B.MeshBuilder.CreateGround('floor', { width: W, height: W }, scene);
+  floor.position.set(W / 2, 0, W / 2);
+  const floorMat = new B.StandardMaterial('floorMat', scene);
+  floorMat.diffuseColor = FLOOR_COLOUR; floorMat.specularColor = B.Color3.Black();
+  floorMat.zOffsetUnits = 4;
+  floor.material = floorMat; floor.receiveShadows = true; floor.isPickable = false;
+  const blockMat = new B.StandardMaterial('blockMat', scene);
+  blockMat.diffuseColor = BLOCK_COLOUR; blockMat.specularColor = B.Color3.Black();
+  const BLOCKS = [];
+  for (let x = 7; x <= 10; x++) BLOCKS.push([x, 11]);
+  for (let x = 13; x <= 16; x++) BLOCKS.push([x, 12]);
+  for (let z = 3; z <= 6; z++) BLOCKS.push([11, z]);
+  for (let z = 17; z <= 20; z++) BLOCKS.push([12, z]);
+  BLOCKS.push([4, 15], [5, 15], [19, 8], [19, 9], [8, 19], [16, 4], [2, 9], [21, 14]);
+  const blocked = new Uint8Array(W * W);
+  for (const [x, z] of BLOCKS) {
+    blocked[z * W + x] = 1;
+    const b = B.MeshBuilder.CreateBox('block', { size: 1 }, scene);
+    b.position.set(x + 0.5, 0.5, z + 0.5);
+    b.material = blockMat; b.receiveShadows = true; b.isPickable = false;
+    shadows.addShadowCaster(b);
+  }
+  /** Off-map counts as blocking, as the Grid's sentinel. */
+  const isBlock = (i, j) => i < 0 || j < 0 || i >= W || j >= W || blocked[j * W + i] === 1;
+
+  // ---- Unit shapes (src/game/visuals.ts) and the starter roster's numbers (src/game/roster.ts)
+  const onFloor = (m) => { m.refreshBoundingInfo(); m.bakeTransformIntoVertices(B.Matrix.Translation(0, -m.getBoundingInfo().boundingBox.minimum.y, 0)); return m; };
+  const SHAPES = {
+    ball: { r: 0.2, speed: 1.2, hp: 40, dmg: 2, reach: 1.5, weight: 10, hop: false,
+      build: () => onFloor(B.MeshBuilder.CreateSphere('ball', { diameter: 2, segments: 24 }, scene)) },
+    cube: { r: 0.3, speed: 0.8, hp: 120, dmg: 3, reach: 2, weight: 30, hop: true,
+      build: () => onFloor(B.MeshBuilder.CreateBox('cube', { size: Math.SQRT2 }, scene)) },
+    pyramid: { r: 0.4, speed: 0.4, hp: 200, dmg: 4, reach: 2.5, weight: 60, hop: true, build: () => {
+      const m = B.MeshBuilder.CreateCylinder('pyramid', { height: 2.4, diameterTop: 0, diameterBottom: 2, tessellation: 4, cap: B.Mesh.CAP_START }, scene);
+      m.bakeTransformIntoVertices(B.Matrix.RotationY(Math.PI / 4)); m.convertToFlatShadedMesh(); return onFloor(m);
+    } },
+    d20: { r: 0.35, speed: 0.7, hp: 240, dmg: 5, reach: 2.5, weight: 40, hop: true, build: () => {
+      const m = B.MeshBuilder.CreateIcoSphere('d20', { radius: 1, subdivisions: 1, flat: true }, scene);
+      const p = m.getVerticesData(B.VertexBuffer.PositionKind), idx = m.getIndices();
+      const vtx = (k) => B.Vector3.FromArray(p, idx[k] * 3);
+      const down = vtx(0).add(vtx(1)).add(vtx(2)).normalize();
+      const q = new B.Quaternion(); B.Quaternion.FromUnitVectorsToRef(down, new B.Vector3(0, -1, 0), q);
+      const r = new B.Matrix(); q.toRotationMatrix(r); m.bakeTransformIntoVertices(r); return onFloor(m);
+    } },
+  };
+
+  // ---- Crown meshes. Own geometry, each face's normal turned away from a point inside its solid.
+  // Each is then scaled to the radius-1 footprint with its base at Y = 0, as every UnitTypeVisual.
+  function geometry() {
+    const pos = [], nor = [], idx = [];
+    function face(pts, ref, normals) {
+      const [a, b, c] = pts;
+      const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const len = Math.hypot(...n) || 1;
+      n = n.map((x) => x / len);
+      const ctr = [0, 1, 2].map((k) => pts.reduce((s, p) => s + p[k], 0) / pts.length);
+      if (n[0] * (ctr[0] - ref[0]) + n[1] * (ctr[1] - ref[1]) + n[2] * (ctr[2] - ref[2]) < 0) n = n.map((x) => -x);
+      const base = pos.length / 3;
+      pts.forEach((p, i) => { pos.push(...p); nor.push(...(normals ? normals[i] : n)); });
+      for (let k = 1; k + 1 < pts.length; k++) idx.push(base, base + k, base + k + 1);
+    }
+    return { pos, nor, idx, face };
+  }
+  const polar = (r, a, y) => [r * Math.cos(a), y, r * Math.sin(a)];
+  /**
+   * A closed thick wall through columns around the axis, each with an outer and inner point at its bottom and top
+   * (ob, ot, ib, it). Flat faces, or with `smooth` the outer and inner sides take each column's normal `no`.
+   */
+  function ring(g, cols, smooth) {
+    cols.forEach((c, j) => {
+      const d = cols[(j + 1) % cols.length];
+      const all = [c.ob, c.ot, c.ib, c.it, d.ob, d.ot, d.ib, d.it];
+      const ref = [0, 1, 2].map((k) => all.reduce((s, p) => s + p[k], 0) / 8);
+      const neg = (v) => v.map((x) => -x);
+      g.face([c.ob, d.ob, d.ot, c.ot], ref, smooth && [c.no, d.no, d.no, c.no]);
+      g.face([c.ib, d.ib, d.it, c.it], ref, smooth && [neg(c.no), neg(d.no), neg(d.no), neg(c.no)]);
+      g.face([c.ot, d.ot, d.it, c.it], ref);
+      g.face([c.ob, d.ob, d.ib, c.ib], ref);
+    });
+  }
+  /**
+   * The crown: a band, a gap, then a wall whose top runs from a point down to a notch and up to the next point.
+   * Its outside reaches radius 1 at the points' height and `base` at its foot, and the band sits at the foot's
+   * radius. Walls are `thick` across. Faceted: a flat wall between two points, its notch mid-wall. Round: a
+   * circle in segments.
+   */
+  function crownShape(g, S, round) {
+    const n = Math.max(3, Math.round(S.points)), peak = S.peak, notch = Math.min(S.notch, peak), t = S.thick;
+    const y0 = S.band > 0 ? S.band + S.gap : 0, slope = (1 - S.base) / peak;
+    const per = round ? Math.max(2, Math.ceil(12 / n)) : 1;
+    const wall = [], band = [];
+    for (let k = 0; k < 2 * n * per; k++) {
+      const a = k * Math.PI / (n * per), w = (k % (2 * per)) / per;
+      // A faceted wall's middle (w = 1) sits nearer the axis, and its corners move inward further for the same thickness
+      const sc = round || w !== 1 ? 1 : Math.cos(Math.PI / n), off = round || w === 1 ? t : t / Math.cos(Math.PI / n);
+      const h = notch + (peak - notch) * Math.abs(1 - w), rh = (S.base + (1 - S.base) * h / peak) * sc, rb = S.base * sc;
+      const ins = (r) => Math.max(0.02, r - off);
+      const no = [Math.cos(a), -slope, Math.sin(a)].map((x, _, v) => x / Math.hypot(...v));
+      wall.push({ ob: polar(rb, a, y0), ot: polar(rh, a, y0 + h), ib: polar(ins(rb), a, y0), it: polar(ins(rh), a, y0 + h), no });
+      if (S.band > 0 && (round || w === 0)) band.push({ ob: polar(rb, a, 0), ot: polar(rb, a, S.band), ib: polar(ins(rb), a, 0), it: polar(ins(rb), a, S.band), no: [Math.cos(a), 0, Math.sin(a)] });
+    }
+    ring(g, wall, round);
+    if (band.length) ring(g, band, round);
+  }
+  /** A look's geometry, scaled to the radius-1 footprint with its base at Y = 0, and its count of distinct points. */
+  function crownGeometry(L) {
+    const g = geometry();
+    crownShape(g, L.shape, L.key === 'round');
+    let minY = Infinity, maxR = 0;
+    for (let k = 0; k < g.pos.length; k += 3) { minY = Math.min(minY, g.pos[k + 1]); maxR = Math.max(maxR, Math.hypot(g.pos[k], g.pos[k + 2])); }
+    const s = 1 / maxR;
+    for (let k = 0; k < g.pos.length; k += 3) { g.pos[k] *= s; g.pos[k + 1] = (g.pos[k + 1] - minY) * s; g.pos[k + 2] *= s; }
+    const seen = new Set();
+    for (let k = 0; k < g.pos.length; k += 3) seen.add(g.pos.slice(k, k + 3).map((x) => Math.round(x * 1e4) + 0).join());
+    g.points = seen.size;
+    return g;
+  }
+  function applyGeometry(m, g) {
+    const vd = new B.VertexData();
+    vd.positions = g.pos; vd.normals = g.nor; vd.indices = g.idx;
+    vd.applyToMesh(m);
+    return m;
+  }
+  const crownMesh = (L) => applyGeometry(new B.Mesh('crown ' + L.key, scene), crownGeometry(L));
+
+  // ---- Unit groups: one mesh per type, a solid and a see-through submesh over the same thin instances (units.ts)
+  const unitMats = [];
+  function unitMaterial(name, meshHeight, seeThrough) {
+    const m = new B.ShaderMaterial(name, scene, { vertexSource: UNIT_VERTEX, fragmentSource: UNIT_FRAGMENT }, {
+      attributes: ['position', 'normal', 'unitData', 'unitTilt', 'unitCorpse'],
+      uniforms: ['world', 'viewProjection', 'meshHeight', 'keyLightW', 'viewDirW', 'screenRightW'],
+      defines: seeThrough ? ['SEE_THROUGH'] : [],
+      needAlphaBlending: seeThrough,
+    });
+    m.setFloat('meshHeight', meshHeight);
+    m.backFaceCulling = false;
+    if (!seeThrough) m.shadowDepthWrapper = new B.ShadowDepthWrapper(m, scene, { remappedVariables: ['worldPos', 'worldPosition'] });
+    else { m.disableDepthWrite = true; m.separateCullingPass = true; }
+    unitMats.push(m);
+    return m;
+  }
+  const STRIDES = { matrix: 16, unitData: 4, unitTilt: 2, unitCorpse: 2 };
+  function splitSubMeshes(mesh) {
+    mesh.releaseSubMeshes();
+    new B.SubMesh(0, 0, mesh.getTotalVertices(), 0, mesh.getTotalIndices(), mesh);
+    new B.SubMesh(1, 0, mesh.getTotalVertices(), 0, mesh.getTotalIndices(), mesh);
+  }
+  /** A shape slider moved: new geometry and height for the shown look's crown, same mesh, materials and instances. */
+  function rebuildCrown(L) {
+    const gr = groups['crown:' + L.key], g = crownGeometry(L);
+    applyGeometry(gr.mesh, g);
+    splitSubMeshes(gr.mesh);
+    gr.height = 0;
+    for (let k = 1; k < g.pos.length; k += 3) gr.height = Math.max(gr.height, g.pos[k]);
+    for (const m of gr.mesh.material.subMaterials) m.setFloat('meshHeight', gr.height);
+    L.points = g.points; L.triangles = g.idx.length / 3;
+  }
+  function group(id, mesh) {
+    mesh.bakeCurrentTransformIntoVertices();
+    const pos = mesh.getVerticesData(B.VertexBuffer.PositionKind);
+    let height = 0;
+    for (let k = 1; k < pos.length; k += 3) height = Math.max(height, pos[k]);
+    const multi = new B.MultiMaterial(id + ' unit', scene);
+    multi.subMaterials.push(unitMaterial(id + ' solid', height, false), unitMaterial(id + ' see-through', height, true));
+    mesh.material = multi;
+    splitSubMeshes(mesh);
+    mesh.isPickable = false; mesh.alwaysSelectAsActiveMesh = true; mesh.doNotSyncBoundingInfo = true; mesh.setEnabled(false);
+    shadows.addShadowCaster(mesh);
+    return { mesh, height, cap: 0, n: 0, f: {} };
+  }
+  function add(gr) {
+    if (gr.n >= gr.cap) {
+      gr.cap = Math.max(16, gr.cap * 2);
+      for (const [k, s] of Object.entries(STRIDES)) {
+        const a = new Float32Array(gr.cap * s);
+        if (gr.f[k]) a.set(gr.f[k]);
+        gr.f[k] = a;
+        gr.mesh.thinInstanceSetBuffer(k, a, s, false);
+      }
+    }
+    return gr.n++;
+  }
+  function flush(gr) {
+    gr.mesh.setEnabled(gr.n > 0);
+    if (!gr.n) return;
+    gr.mesh.thinInstanceCount = gr.n;
+    for (const k in STRIDES) gr.mesh.thinInstanceBufferUpdated(k);
+  }
+  const groups = {};
+  for (const [id, s] of Object.entries(SHAPES)) groups[id] = group(id, s.build());
+  for (const L of LOOKS) { groups['crown:' + L.key] = group('crown:' + L.key, crownMesh(L)); rebuildCrown(L); }
+
+  /**
+   * Babylon's row layout (writeInstance in drawnUnit.ts): the mesh front (+X) turned by `a` toward +Z, then leaned by
+   * the vector (lx, lz), whose length is the angle in radians and whose direction is where the top leans, then scale
+   * (its height times sy), then the move to (x, y, z).
+   */
+  function writeMatrix(out, o, x, y, z, a, lx, lz, s, sy) {
+    const c = Math.cos(a), sn = Math.sin(a);
+    let X = [c, 0, sn], Y = [0, 1, 0], Z = [-sn, 0, c];
+    const th = Math.hypot(lx, lz);
+    if (th > 1e-6) {
+      const A0 = lz / th, A2 = -lx / th, ct = Math.cos(th), st = Math.sin(th);
+      const rot = (v) => {
+        const cr = [-A2 * v[1], A2 * v[0] - A0 * v[2], A0 * v[1]], d = A0 * v[0] + A2 * v[2];
+        return [v[0] * ct + cr[0] * st + A0 * d * (1 - ct), v[1] * ct + cr[1] * st, v[2] * ct + cr[2] * st + A2 * d * (1 - ct)];
+      };
+      X = rot(X); Y = rot(Y); Z = rot(Z);
+    }
+    out.set([X[0] * s, X[1] * s, X[2] * s, 0, Y[0] * s * sy, Y[1] * s * sy, Y[2] * s * sy, 0, Z[0] * s, Z[1] * s, Z[2] * s, 0, x, y, z, 1], o);
+  }
+  function push(gr, x, y, z, a, lx, lz, s, sy, colour, fill, tiltX, tiltZ, rise, seed) {
+    const i = add(gr);
+    writeMatrix(gr.f.matrix, i * 16, x, y, z, a, lx, lz, s, sy);
+    gr.f.unitData.set([colour.r, colour.g, colour.b, fill], i * 4);
+    gr.f.unitTilt.set([tiltX, tiltZ], i * 2);
+    gr.f.unitCorpse.set([rise, seed], i * 2);
+  }
+
+  // ---- Hop and Slosh (motion.ts), heading in radians
+  const HOP_K = 3, HOP_MIN = 0.05, HOP_MAX = 0.2, HOP_STRIDE = 0.6, HOP_FINISH_RATE = 2;
+  const SLOSH_STIFFNESS = 80, SLOSH_DAMPING = 4, SLOSH_GAIN = 4, SLOSH_KICK = 4, SLOSH_MAX_STEP_S = 0.05;
+  const hopHeight = (s) => (s.hop ? Math.min(HOP_MAX, Math.max(HOP_MIN, HOP_K / s.weight)) : 0);
+  const resting = (x, z) => ({ x, z, vx: 0, vz: 0, phase: 0, height: 0, tiltX: 0, tiltZ: 0, rateX: 0, rateZ: 0 });
+  function stepMotion(st, x, z, heading, fill, seconds, height) {
+    const dx = x - st.x, dz = z - st.z, distance = Math.hypot(dx, dz);
+    st.x = x; st.z = z;
+    if (st.phase === 0) st.height = height;
+    if (distance > 0) st.phase += distance / HOP_STRIDE;
+    else if (st.phase > 0) st.phase = Math.min(1, st.phase + HOP_FINISH_RATE * seconds);
+    if (st.phase >= 1) { st.rateX += SLOSH_KICK * st.height; st.phase %= 1; st.height = height; }
+    if (st.height === 0) st.phase = 0;
+    if (seconds > 0) {
+      const vx = dx / seconds, vz = dz / seconds, dvx = vx - st.vx, dvz = vz - st.vz;
+      st.vx = vx; st.vz = vz;
+      const c = Math.cos(heading), s = Math.sin(heading);
+      st.rateX -= SLOSH_GAIN * (dvx * c + dvz * s);
+      st.rateZ -= SLOSH_GAIN * (dvz * c - dvx * s);
+      const dt = Math.min(seconds, SLOSH_MAX_STEP_S);
+      st.rateX -= (SLOSH_STIFFNESS * st.tiltX + SLOSH_DAMPING * st.rateX) * dt;
+      st.rateZ -= (SLOSH_STIFFNESS * st.tiltZ + SLOSH_DAMPING * st.rateZ) * dt;
+      st.tiltX += st.rateX * dt; st.tiltZ += st.rateZ * dt;
+    }
+    const cap = Math.min(fill, 1 - fill), tilt = Math.hypot(st.tiltX, st.tiltZ), k = tilt > cap ? cap / tilt : 1;
+    return [st.height * 4 * st.phase * (1 - st.phase), k * st.tiltX, k * st.tiltZ];
+  }
+
+  // ---- Grid helpers: circle against blocks, straight-line clearance, A* over Cells
+  function hitsBlock(x, z, r) {
+    for (let i = Math.floor(x - r); i <= Math.floor(x + r); i++) for (let j = Math.floor(z - r); j <= Math.floor(z + r); j++) {
+      if (!isBlock(i, j)) continue;
+      const qx = Math.max(i, Math.min(i + 1, x)), qz = Math.max(j, Math.min(j + 1, z));
+      if (Math.hypot(x - qx, z - qz) < r) return true;
+    }
+    return false;
+  }
+  function clearLine(ax, az, bx, bz, r) {
+    const d = Math.hypot(bx - ax, bz - az), n = Math.ceil(d / 0.15);
+    for (let k = 1; k <= n; k++) if (hitsBlock(ax + (bx - ax) * k / n, az + (bz - az) * k / n, r)) return false;
+    return true;
+  }
+  function astar(si, sj, gi, gj) {
+    if (isBlock(gi, gj)) return null;
+    const g = new Float32Array(W * W).fill(Infinity), from = new Int32Array(W * W).fill(-1), done = new Uint8Array(W * W);
+    const open = [sj * W + si];
+    g[sj * W + si] = 0;
+    const hh = (c) => Math.hypot((c % W) - gi, Math.floor(c / W) - gj);
+    while (open.length) {
+      let bi = 0;
+      for (let k = 1; k < open.length; k++) if (g[open[k]] + hh(open[k]) < g[open[bi]] + hh(open[bi])) bi = k;
+      const c = open.splice(bi, 1)[0];
+      if (done[c]) continue;
+      done[c] = 1;
+      const ci = c % W, cj = Math.floor(c / W);
+      if (ci === gi && cj === gj) {
+        const cells = [];
+        for (let k = c; k !== sj * W + si; k = from[k]) cells.push({ x: (k % W) + 0.5, z: Math.floor(k / W) + 0.5 });
+        return cells.reverse();
+      }
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+        if (!di && !dj) continue;
+        const ni = ci + di, nj = cj + dj;
+        if (isBlock(ni, nj) || (di && dj && (isBlock(ci + di, cj) || isBlock(ci, cj + dj)))) continue;
+        const n = nj * W + ni, ng = g[c] + (di && dj ? Math.SQRT2 : 1);
+        if (ng < g[n]) { g[n] = ng; from[n] = c; open.push(n); }
+      }
+    }
+    return null;
+  }
+
+  // ---- Bodies: every unit and both crowns
+  function mulberry(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  const clamp01 = (x) => Math.min(1, Math.max(0, x));
+  /** How far, in cells, a player unit chases a visible enemy. The game's CHASE_RANGE is 10. */
+  const CHASE = 6;
+  /** FLAG_ROAM_RANGE, in cells. */
+  const FLAG_ROAM = 4;
+  /** ROAM_SPEED, in cells per second. */
+  const ROAM = 0.25;
+  const RESPAWN_MS = 6000;
+  let clock = 0, paused = false, nextId = 0;
+  const bodies = [];
+  let crowns = [];
+  let over = null;
+
+  function makeBody(kind, faction, x, z) {
+    const s = SHAPES[kind];
+    const crown = kind === 'crown';
+    return {
+      id: nextId++, kind, faction, x, z, vx: 0, vz: 0, ang: Math.random() * Math.PI * 2, home: { x, z },
+      r: crown ? P.size : s.r, speed: crown ? P.speed : s.speed, accel: crown ? P.accel : s.speed * 2.5, weight: crown ? 50 : s.weight,
+      hp: crown ? P.crownHp : s.hp, maxHp: crown ? P.crownHp : s.hp,
+      path: [], goal: null, cap: 0, stopWithin: 0.06, dir: null, mode: 'idle', paused: false, pauseUntil: 0, stillFor: 0,
+      nextThink: Math.random() * 250, dead: false, deathT: 0, deathY: 0, deathAng: 0, bornT: -1e9, motion: resting(x, z),
+      y: 0, spin0: Math.random() * Math.PI * 2, seed: Math.random(),
+    };
+  }
+  function freeSpot(cx, cz, rad, r, rnd) {
+    for (let k = 0; k < 200; k++) {
+      const a = rnd() * Math.PI * 2, d = Math.sqrt(rnd()) * rad, x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
+      if (hitsBlock(x, z, r)) continue;
+      if (bodies.some((b) => Math.hypot(b.x - x, b.z - z) < b.r + r + 0.05)) continue;
+      return { x, z };
+    }
+    return { x: cx, z: cz };
+  }
+  function placeAll() {
+    bodies.length = 0; nextId = 0; over = null; $('over').hidden = true;
+    guardOn = true; $('guard').setAttribute('aria-pressed', true);
+    crowns = [null, makeBody('crown', YOU, 4.5, 4.5), makeBody('crown', THEM, 19.5, 19.5)];
+    bodies.push(crowns[YOU], crowns[THEM]);
+    const rnd = mulberry(59);
+    const ARMY = ['ball', 'cube', 'cube', 'd20', 'pyramid', 'ball', 'cube', 'd20', 'ball', 'cube'];
+    for (const f of [YOU, THEM]) {
+      for (const kind of ARMY) {
+        const p = freeSpot(crowns[f].x, crowns[f].z, 3.5, SHAPES[kind].r, rnd);
+        bodies.push(makeBody(kind, f, p.x, p.z));
+      }
+    }
+    for (const kind of ['ball', 'cube', 'd20', 'pyramid', 'ball', 'cube']) {
+      const p = freeSpot(12, 12, 6, SHAPES[kind].r, rnd);
+      bodies.push(makeBody(kind, NEUTRAL, p.x, p.z));
+    }
+  }
+
+  const hostile = (a, b) => a.faction !== NEUTRAL && b.faction !== NEUTRAL && a.faction !== b.faction;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  /** The crown strikes like any unit, without moving for it: 1 a Tick (half the Ball's), reach 1.5 cells as the Ball. */
+  const CROWN_STRIKE = { dmg: 1, reach: 1.5 };
+  function nearestFoe(u, range) {
+    let best = null, bd = range;
+    for (const b of bodies) if (!b.dead && hostile(u, b)) { const d = dist(u, b); if (d < bd) { bd = d; best = b; } }
+    return best;
+  }
+
+  /** Sets a goal: a path to the Cell of (x, z), its last waypoint (x, z) itself. Keeps the path if the goal barely moved. */
+  function goTo(u, x, z, cap, stopWithin) {
+    u.cap = cap; u.stopWithin = stopWithin; u.dir = null;
+    if (u.goal && u.path.length && Math.hypot(u.goal.x - x, u.goal.z - z) < 0.6) {
+      u.goal = { x, z }; u.path[u.path.length - 1] = { x, z };
+      return true;
+    }
+    const cells = astar(Math.floor(u.x), Math.floor(u.z), Math.floor(x), Math.floor(z));
+    u.goal = { x, z };
+    if (!cells) { u.path = []; return false; }
+    if (cells.length) cells[cells.length - 1] = { x, z };
+    else cells.push({ x, z });
+    u.path = cells;
+    return true;
+  }
+  /** Roam (ticket 58): of two random free Cells within FLAG_ROAM of the centre, the closer one, slowly, with pauses. */
+  function roam(u, c) {
+    if (u.mode !== 'roam') { u.mode = 'roam'; u.path = []; u.paused = false; u.pauseUntil = 0; }
+    if (u.path.length) return;
+    if (!u.paused) { u.paused = true; u.pauseUntil = clock + 500 + Math.random() * 2000; return; }
+    if (clock < u.pauseUntil) return;
+    const pick = () => {
+      for (let k = 0; k < 30; k++) {
+        const i = Math.floor(c.x) + Math.round((Math.random() * 2 - 1) * FLAG_ROAM), j = Math.floor(c.z) + Math.round((Math.random() * 2 - 1) * FLAG_ROAM);
+        if (!isBlock(i, j) && Math.hypot(i + 0.5 - c.x, j + 0.5 - c.z) <= FLAG_ROAM + 0.5) return { x: i + 0.5, z: j + 0.5 };
+      }
+      return { x: c.x, z: c.z };
+    };
+    const a = pick(), b = pick();
+    const t = Math.hypot(a.x - c.x, a.z - c.z) <= Math.hypot(b.x - c.x, b.z - c.z) ? a : b;
+    u.paused = false;
+    goTo(u, t.x, t.z, Math.min(ROAM, u.speed), 0.1);
+  }
+  let guardOn = true;
+  function think(u) {
+    if (u.kind === 'crown') {
+      // A crown never moves on its own: without a command it stays where it is. It still strikes and heals
+      return;
+    }
+    if (u.faction !== NEUTRAL) {
+      const foe = nearestFoe(u, CHASE);
+      if (foe) { u.mode = 'chase'; goTo(u, foe.x, foe.z, u.speed, SHAPES[u.kind].reach * 0.7); return; }
+    }
+    const anchor = u.faction !== NEUTRAL && (u.faction === THEM || guardOn) && !crowns[u.faction].dead ? crowns[u.faction] : null;
+    if (anchor && dist(u, anchor) > FLAG_ROAM) { u.mode = 'flag'; goTo(u, anchor.x, anchor.z, u.speed, FLAG_ROAM - 1); return; }
+    if (u.mode === 'chase' || u.mode === 'flag') u.mode = 'idle';
+    roam(u, anchor ?? u.home);
+  }
+
+  function steer(u, dt) {
+    let dx = 0, dz = 0, want = 0;
+    if (u.dir) { dx = u.dir.x; dz = u.dir.z; want = u.cap; }
+    else if (u.path.length) {
+      while (u.path.length > 1 && (Math.hypot(u.path[0].x - u.x, u.path[0].z - u.z) < 0.3 || clearLine(u.x, u.z, u.path[1].x, u.path[1].z, u.r * 0.95))) u.path.shift();
+      const wp = u.path[0], ex = wp.x - u.x, ez = wp.z - u.z, d = Math.hypot(ex, ez);
+      if (u.path.length === 1 && d <= u.stopWithin) u.path = [];
+      else {
+        want = u.cap;
+        if (u.path.length === 1) want = Math.min(want, Math.max(0.12, (d - u.stopWithin) * 1.8));
+        dx = ex / d; dz = ez / d;
+      }
+    }
+    let ax = dx * want - u.vx, az = dz * want - u.vz;
+    const al = Math.hypot(ax, az), maxA = u.accel * dt;
+    if (al > maxA) { ax *= maxA / al; az *= maxA / al; }
+    u.vx += ax; u.vz += az;
+    u.x += u.vx * dt; u.z += u.vz * dt;
+    const sp = Math.hypot(u.vx, u.vz);
+    if (sp > 0.05) {
+      // Turn toward the motion, at most 3 rad/s
+      let da = Math.atan2(u.vz, u.vx) - u.ang;
+      da = Math.atan2(Math.sin(da), Math.cos(da));
+      u.ang += Math.max(-3 * dt, Math.min(3 * dt, da));
+    }
+    u.stillFor = want > 0 && sp < 0.03 ? u.stillFor + dt : 0;
+    if (u.stillFor > 1.5 && !u.dir) { u.path = []; u.stillFor = 0; }
+  }
+  function collide(alive) {
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < alive.length; i++) for (let j = i + 1; j < alive.length; j++) {
+        const a = alive[i], b = alive[j], dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz), min = a.r + b.r;
+        if (d >= min || d < 1e-6) continue;
+        const push = min - d, wa = b.weight / (a.weight + b.weight), wb = 1 - wa;
+        a.x -= dx / d * push * wa; a.z -= dz / d * push * wa;
+        b.x += dx / d * push * wb; b.z += dz / d * push * wb;
+      }
+      for (const u of alive) {
+        for (let i = Math.floor(u.x - u.r); i <= Math.floor(u.x + u.r); i++) for (let j = Math.floor(u.z - u.r); j <= Math.floor(u.z + u.r); j++) {
+          if (!isBlock(i, j)) continue;
+          const qx = Math.max(i, Math.min(i + 1, u.x)), qz = Math.max(j, Math.min(j + 1, u.z)), d = Math.hypot(u.x - qx, u.z - qz);
+          if (d >= u.r || d < 1e-6) continue;
+          u.x = qx + (u.x - qx) / d * u.r; u.z = qz + (u.z - qz) / d * u.r;
+        }
+      }
+    }
+  }
+  function die(u) {
+    u.dead = true; u.deathT = clock; u.deathY = u.y; u.deathAng = u.drawAng ?? u.ang; u.path = []; u.dir = null; u.vx = u.vz = 0;
+    if (u.kind === 'crown' && u.faction === YOU) { guardOn = false; $('guard').setAttribute('aria-pressed', false); }
+    if (u.kind === 'crown' && !over) {
+      over = u.faction;
+      $('overTitle').textContent = u.faction === YOU ? 'Defeat' : 'Victory';
+      $('overText').textContent = u.faction === YOU ? 'Your crown has fallen: you have lost, and your Flags are gone. Blue\'s is the last crown standing, so blue wins and the Match ends. (Keep watching to see your units stay yours and fight on, as they would with three or more players.)' : 'The blue crown has fallen: blue has lost. Yours is the last crown standing, so you win and the Match ends.';
+      $('over').hidden = false;
+    }
+  }
+
+  // ---- Looks and schemes in the URL hash: #look or #look:scheme
+  let lookIndex = 0, schemeIndex = 0;
+  const schemeButtons = SCHEMES.map((s, k) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = `${k + 1} ${s.label}`;
+    b.addEventListener('click', () => setScheme(k));
+    $('schemes').appendChild(b);
+    return b;
+  });
+  function show() {
+    const L = LOOKS[lookIndex], S = SCHEMES[schemeIndex];
+    $('variantLabel').innerHTML = `${L.label} <kbd>${lookIndex + 1}/${LOOKS.length}</kbd>`;
+    $('about').innerHTML = `<p><b>${L.label}.</b> ${L.how}</p><p class="hint">${L.cost} Every look floats, bobs and turns: a third motion next to Hop and Roll, whose turn ignores Heading.</p>`;
+    for (const k in L.shape) setParam[k](L.shape[k]);
+    syncPreset();
+    schemeButtons.forEach((b, k) => b.setAttribute('aria-pressed', k === schemeIndex));
+    $('schemeHow').textContent = S.how;
+    $('follow').setAttribute('aria-pressed', followOn || S.key === 'keys');
+  }
+  function writeHash() { history.replaceState(null, '', '#' + LOOKS[lookIndex].key + ':' + SCHEMES[schemeIndex].key); show(); }
+  function readHash() {
+    const [l, s] = location.hash.slice(1).split(':');
+    lookIndex = Math.max(0, LOOKS.findIndex((x) => x.key === l));
+    schemeIndex = Math.max(0, SCHEMES.findIndex((x) => x.key === s));
+    show();
+  }
+  function step(d) { lookIndex = (lookIndex + d + LOOKS.length) % LOOKS.length; writeHash(); }
+  function setScheme(k) {
+    schemeIndex = k;
+    const c = crowns[YOU];
+    if (c) { c.dir = null; c.path = []; }
+    steering = false; selected = false;
+    writeHash();
+  }
+  let followOn = query.get('follow') === '1';
+  window.addEventListener('hashchange', readHash);
+  $('prev').addEventListener('click', () => step(-1));
+  $('next').addEventListener('click', () => step(1));
+
+  // ---- Shape presets: a preset sets its look and that look's values. A slider edit shows "Custom"
+  function syncPreset() {
+    const L = LOOKS[lookIndex], p = PRESETS.find((x) => x.name === L.preset);
+    $('preset').value = p && !L.edited ? p.name : '';
+    $('feeling').textContent = p ? (L.edited ? `Edited from ${p.name}. ` : '') + p.feeling : '';
+  }
+  $('preset').addEventListener('change', (e) => {
+    const p = PRESETS.find((x) => x.name === e.target.value);
+    lookIndex = LOOKS.findIndex((L) => L.key === p.look);
+    Object.assign(LOOKS[lookIndex].shape, p.shape);
+    LOOKS[lookIndex].preset = p.name; LOOKS[lookIndex].edited = false;
+    shapeDirty = true;
+    writeHash();
+  });
+  /** The shown crown's look, shape and float values as one line of JSON, to the clipboard or, failing that, a prompt. */
+  $('export').addEventListener('click', (e) => {
+    const L = LOOKS[lookIndex], round3 = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, +v.toFixed(3)]));
+    const json = JSON.stringify({
+      preset: L.preset ? L.preset + (L.edited ? ' (edited)' : '') : null, look: L.key, shape: round3(L.shape),
+      float: round3(Object.fromEntries(PARAMS.filter((q) => q[0] === 'look').map((q) => [q[1], P[q[1]]]))),
+    });
+    const b = e.currentTarget;
+    (navigator.clipboard ? navigator.clipboard.writeText(json) : Promise.reject()).then(() => {
+      b.textContent = 'Copied'; setTimeout(() => (b.textContent = 'Export: copy as JSON'), 1500);
+    }, () => prompt('Copy the crown settings:', json));
+  });
+
+  // ---- Buttons
+  const toggle = (id, get, set) => $(id).addEventListener('click', (e) => { set(!get()); e.currentTarget.setAttribute('aria-pressed', get()); });
+  // A fallen player places no Flag
+  toggle('guard', () => guardOn, (v) => (guardOn = v && !crowns[YOU].dead));
+  $('follow').addEventListener('click', () => { followOn = !followOn; show(); });
+  const togglePause = () => { paused = !paused; $('pause').setAttribute('aria-pressed', paused); };
+  $('pause').addEventListener('click', togglePause);
+  $('damage').addEventListener('click', () => { const c = crowns[YOU]; if (!c.dead) { c.hp -= c.maxHp * 0.25; if (c.hp <= 0) die(c); } });
+  $('heal').addEventListener('click', () => { const c = crowns[YOU]; if (!c.dead) c.hp = c.maxHp; });
+  $('destroy').addEventListener('click', () => { const c = crowns[YOU]; if (!c.dead) { c.hp = 0; die(c); } });
+  $('reset').addEventListener('click', placeAll);
+  $('overReset').addEventListener('click', placeAll);
+  $('overHide').addEventListener('click', () => ($('over').hidden = true));
+
+  // ---- Input: keys, wheel, pointer. The ground point under the cursor, from the orthographic camera.
+  const held = new Set();
+  const typing = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA' || a.isContentEditable); };
+  window.addEventListener('keydown', (e) => {
+    if (typing()) return;
+    held.add(e.code);
+    if (e.key === 'ArrowLeft') { step(-1); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { step(1); e.preventDefault(); }
+    else if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') { togglePause(); e.preventDefault(); }
+    else if ((e.code === 'KeyQ' || e.code === 'KeyE') && !e.repeat && turnT >= 1) { turnFrom = facing; facing += e.code === 'KeyE' ? 1 : -1; turnT = 0; }
+    else if (e.code === 'KeyF' && !e.repeat) { followOn = !followOn; show(); }
+    else if (['Digit1', 'Digit2', 'Digit3'].includes(e.code)) setScheme(Number(e.code.slice(5)) - 1);
+  });
+  window.addEventListener('keyup', (e) => held.delete(e.code));
+  window.addEventListener('blur', () => held.clear());
+  canvas.addEventListener('wheel', (e) => { cellsVisible = Math.min(30, Math.max(5, cellsVisible * 1.1 ** (e.deltaY / 100))); e.preventDefault(); }, { passive: false });
+  function groundAt(px, py) {
+    const nx = 2 * px / canvas.clientWidth - 1, ny = 1 - 2 * py / canvas.clientHeight;
+    const right = cam.getDirection(B.Axis.X), up = cam.getDirection(B.Axis.Y);
+    const fwd = cam.target.subtract(cam.position).normalize();
+    const o = cam.position.add(right.scale(nx * cam.orthoRight)).add(up.scale(ny * cam.orthoTop));
+    const t = -o.y / fwd.y;
+    return { x: o.x + fwd.x * t, z: o.z + fwd.z * t };
+  }
+  let steering = false, cursor = null, marker = null, selected = false;
+  /** Whether the screen point is on your crown: within its radius, with some slack, of its drawn middle. */
+  function onCrown(px, py) {
+    const c = crowns[YOU], h = groups['crown:' + LOOKS[lookIndex].key].height * c.r;
+    const w = canvas.clientWidth, s = B.Vector3.Project(new B.Vector3(c.x, c.y + h / 2, c.z), B.Matrix.IdentityReadOnly,
+      scene.getTransformMatrix(), cam.viewport.toGlobal(w, canvas.clientHeight));
+    return Math.hypot(s.x - px, s.y - py) <= c.r * 1.3 * w / cellsVisible + 4;
+  }
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('pointermove', (e) => { cursor = groundAt(e.offsetX, e.offsetY); });
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.button !== 2) return;
+    canvas.focus();
+    const c = crowns[YOU], p = groundAt(e.offsetX, e.offsetY);
+    cursor = p;
+    if (c.dead) return;
+    const scheme = SCHEMES[schemeIndex].key;
+    if (scheme === 'select') {
+      if (e.button === 0) { selected = onCrown(e.offsetX, e.offsetY); return; }
+      if (!selected) return;
+      const i = Math.floor(p.x), j = Math.floor(p.z), ok = !isBlock(i, j) && goTo(c, i + 0.5, j + 0.5, c.speed, 0.06);
+      c.mode = 'ordered';
+      marker = { x: i + 0.5, z: j + 0.5, t: clock, ok };
+    } else if (scheme === 'steer' && e.button === 0) { steering = true; canvas.setPointerCapture(e.pointerId); }
+  });
+  canvas.addEventListener('pointerup', () => { steering = false; const c = crowns[YOU]; if (c && SCHEMES[schemeIndex].key === 'steer') c.dir = null; });
+
+  // ---- Markers: the crown's ground ring and the clicked Cell
+  const ringMat = new B.StandardMaterial('ringMat', scene);
+  ringMat.disableLighting = true; ringMat.alpha = 0.55;
+  const ringMesh = B.MeshBuilder.CreateTorus('ring', { diameter: 1, thickness: 0.04, tessellation: 48 }, scene);
+  ringMesh.material = ringMat; ringMesh.isPickable = false;
+  const markMat = new B.StandardMaterial('markMat', scene);
+  markMat.disableLighting = true;
+  const markMesh = B.MeshBuilder.CreateTorus('mark', { diameter: 0.6, thickness: 0.03, tessellation: 4 }, scene);
+  markMesh.rotation.y = Math.PI / 4; markMesh.material = markMat; markMesh.isPickable = false;
+
+  // ---- Local test hooks
+  const destroyAt = Number(query.get('destroy')) || 0;
+  const freezeAt = Number(query.get('freeze')) || 0;
+
+  readHash();
+  placeAll();
+  camX = crowns[YOU].x + 2; camZ = crowns[YOU].z + 2;
+
+  // ---- Frame
+  let last = performance.now(), statsAt = 0;
+  engine.runRenderLoop(() => {
+    const now = performance.now(), wallDt = Math.min(100, now - last);
+    last = now;
+    const dtMs = paused ? 0 : wallDt * P.timeScale, dt = dtMs / 1000;
+    clock += dtMs;
+    if (freezeAt && clock >= freezeAt && !paused) togglePause();
+    const you = crowns[YOU], scheme = SCHEMES[schemeIndex].key;
+    if (destroyAt && clock >= destroyAt && !you.dead && !over) { you.hp = 0; die(you); }
+
+    // Crowns track the sliders
+    for (const c of [crowns[YOU], crowns[THEM]]) {
+      if (c.maxHp !== P.crownHp) { c.hp *= P.crownHp / c.maxHp; c.maxHp = P.crownHp; }
+      c.r = P.size; c.speed = P.speed; c.accel = P.accel;
+    }
+
+    // Screen directions on the ground, for WASD
+    const rgt = cam.getDirection(B.Axis.X), fw = cam.target.subtract(cam.position);
+    const rl = Math.hypot(rgt.x, rgt.z) || 1, fl = Math.hypot(fw.x, fw.z) || 1;
+    const kx = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0), ky = (held.has('KeyW') ? 1 : 0) - (held.has('KeyS') ? 1 : 0);
+    const wx = rgt.x / rl * kx + fw.x / fl * ky, wz = rgt.z / rl * kx + fw.z / fl * ky, wl = Math.hypot(wx, wz);
+
+    // Your crown's order
+    if (!you.dead) {
+      if (scheme === 'keys') {
+        you.path = []; you.cap = you.speed;
+        you.dir = wl > 0 ? { x: wx / wl, z: wz / wl } : null;
+      } else if (scheme === 'steer' && steering && cursor) {
+        you.path = []; you.cap = you.speed;
+        const dx = cursor.x - you.x, dz = cursor.z - you.z, d = Math.hypot(dx, dz);
+        you.dir = d > 0.15 ? { x: dx / d, z: dz / d } : null;
+      }
+    }
+
+    // Think, move, collide, strike, heal, die, respawn
+    if (dt > 0) {
+      const alive = bodies.filter((b) => !b.dead);
+      for (const u of alive) {
+        u.nextThink -= dtMs;
+        if (u.nextThink <= 0) { u.nextThink = 250; think(u); }
+        steer(u, dt);
+      }
+      collide(alive);
+      for (const u of alive) {
+        if (u.faction !== NEUTRAL) {
+          const s = u.kind === 'crown' ? CROWN_STRIKE : SHAPES[u.kind], foe = nearestFoe(u, s.reach);
+          if (foe) foe.hp -= s.dmg * 10 * P.combat * dt;
+        }
+        if (u.faction !== NEUTRAL) u.hp = Math.min(u.maxHp, u.hp + dt);
+      }
+      for (const u of alive) if (u.hp <= 0) die(u);
+      for (const u of bodies) {
+        if (!u.dead || u.kind === 'crown' || clock - u.deathT < RESPAWN_MS) continue;
+        const p = freeSpot(u.home.x, u.home.z, 1.5, u.r, Math.random);
+        Object.assign(u, { dead: false, hp: u.maxHp, x: p.x, z: p.z, vx: 0, vz: 0, path: [], goal: null, mode: 'idle', bornT: clock, motion: resting(p.x, p.z) });
+      }
+    }
+
+    // Camera: follow, or pan with WASD; Q / E turn eased as camera.ts
+    if (followOn || scheme === 'keys') {
+      const k = Math.min(1, wallDt / 1000 * 5);
+      camX += (you.x - camX) * k; camZ += (you.z - camZ) * k;
+    } else if (wl > 0) {
+      const sp = cellsVisible * 0.8 * wallDt / 1000;
+      camX = Math.min(W, Math.max(0, camX + wx / wl * sp)); camZ = Math.min(W, Math.max(0, camZ + wz / wl * sp));
+    }
+    cam.target.copyFromFloats(camX, 0, camZ);
+    if (turnT < 1) turnT = Math.min(1, turnT + wallDt / ROTATE_MS);
+    const ease = turnT < 0.5 ? 4 * turnT ** 3 : 1 - 4 * (1 - turnT) ** 3;
+    cam.alpha = CAMERA_INITIAL_ALPHA + (turnFrom + (facing - turnFrom) * ease) * Math.PI / 2;
+    const aspect = engine.getRenderWidth() / engine.getRenderHeight();
+    cam.orthoLeft = -cellsVisible / 2; cam.orthoRight = cellsVisible / 2;
+    cam.orthoTop = cellsVisible / 2 / aspect; cam.orthoBottom = -cellsVisible / 2 / aspect;
+
+    // Lights follow the camera
+    const sd = sunDirection(cam.alpha);
+    sun.direction.copyFrom(sd);
+    sun.position.set(camX - sd.x * 30, -sd.y * 30, camZ - sd.z * 30);
+    const half = cellsVisible * 0.75 + 3;
+    sun.orthoLeft = sun.orthoBottom = -half; sun.orthoRight = sun.orthoTop = half;
+    side.direction.set(-Math.sin(cam.alpha), 0, Math.cos(cam.alpha));
+    const view = cam.position.subtract(cam.target).normalize(), key = keyLightDirection(cam.alpha);
+    for (const m of unitMats) { m.setVector3('viewDirW', view); m.setVector3('screenRightW', rgt); m.setVector3('keyLightW', key); }
+
+    if (shapeDirty) { shapeDirty = false; rebuildCrown(LOOKS[lookIndex]); }
+
+    // Instances
+    for (const g of Object.values(groups)) g.n = 0;
+    const crownGroup = groups['crown:' + LOOKS[lookIndex].key];
+    const t = clock / 1000, seconds = dt;
+    for (const u of bodies) {
+      const crown = u.kind === 'crown';
+      const gr = crown ? crownGroup : groups[u.kind];
+      const colour = FACTIONS[u.faction];
+      if (u.dead) {
+        // The Corpse (ticket 55, no variation): fill 0, a short wait, then it rises, stretches, erodes and fades
+        const k = clamp01((clock - u.deathT - CORPSE_WAIT_MS) / CORPSE_RISE_MS);
+        if (k >= 1) continue;
+        const e = k * k;
+        push(gr, u.x + WIND.x * WIND_DRIFT * e, u.deathY + CORPSE_RISE_HEIGHT * e, u.z + WIND.z * WIND_DRIFT * e, u.deathAng, 0, 0, u.r, 1 + CORPSE_STRETCH * e, colour, 0, 0, 0, k, u.seed);
+        continue;
+      }
+      const fill = clamp01(u.hp / u.maxHp);
+      const grow = 1 - (1 - clamp01((clock - u.bornT) / 250)) ** 3;
+      if (crown) {
+        // Float: hover with a bob, a slow turn about its own axis that ignores Heading, a wobble and a lean into motion
+        const spin = P.spinS > 0 ? u.spin0 + 2 * Math.PI * t / P.spinS : u.spin0;
+        const [, twx, twz] = stepMotion(u.motion, u.x, u.z, 0, fill, seconds, 0);
+        const c = Math.cos(spin), s = Math.sin(spin);
+        const w = P.wobble * Math.PI / 180, b = P.bank * Math.PI / 180 / Math.max(0.05, P.speed);
+        const lx = w * Math.cos(t * 2 * Math.PI / 5 + u.spin0) + b * u.vx, lz = w * Math.sin(t * 2 * Math.PI / 5 + u.spin0) + b * u.vz;
+        u.y = P.hover + P.bob * Math.sin(2 * Math.PI * t / P.bobS + u.spin0);
+        u.drawAng = spin;
+        push(gr, u.x, u.y, u.z, spin, lx, lz, u.r * grow, 1, colour, fill, twx * c + twz * s, -twx * s + twz * c, 0, 0);
+      } else {
+        const [y, tx, tz] = stepMotion(u.motion, u.x, u.z, u.ang, fill, seconds, hopHeight(SHAPES[u.kind]));
+        u.y = y;
+        push(gr, u.x, y, u.z, u.ang, 0, 0, u.r * grow, 1, colour, fill, tx, tz, 0, 0);
+      }
+    }
+    for (const g of Object.values(groups)) flush(g);
+
+    // The ground ring under your crown while it is selected, and the clicked Cell
+    if (you.dead) selected = false;
+    ringMesh.setEnabled(selected);
+    ringMesh.position.set(you.x, 0.01, you.z);
+    ringMesh.scaling.set(you.r * 2.6, 0.05, you.r * 2.6);
+    ringMat.emissiveColor = FACTIONS[YOU];
+    const ma = marker ? 1 - (clock - marker.t) / 700 : 0;
+    markMesh.setEnabled(ma > 0);
+    if (ma > 0) {
+      markMesh.position.set(marker.x, 0.01, marker.z);
+      markMat.emissiveColor = marker.ok ? FACTIONS[YOU] : hex('#e0352b');
+      markMat.alpha = ma;
+    }
+
+    scene.render();
+
+    if (now - statsAt > 250) {
+      statsAt = now;
+      const f = (x) => x.toFixed(2);
+      const theirs = crowns[THEM];
+      const escort = bodies.filter((b) => b.faction === YOU && b.kind !== 'crown' && !b.dead);
+      const enemies = bodies.filter((b) => b.faction === THEM && b.kind !== 'crown' && !b.dead);
+      const near = escort.filter((b) => dist(b, you) <= FLAG_ROAM).length;
+      const nearest = enemies.reduce((m, b) => Math.min(m, dist(b, you)), Infinity);
+      const attacking = enemies.filter((b) => dist(b, you) <= SHAPES[b.kind].reach).length;
+      const order = you.dead ? 'dead' : you.dir ? `steering ${f(you.dir.x)}, ${f(you.dir.z)}` : you.path.length ? `to Cell (${Math.floor(you.goal.x)}, ${Math.floor(you.goal.z)})` : 'still';
+      $('stats').textContent = [
+        `look      ${LOOKS[lookIndex].label}   ${LOOKS[lookIndex].points} points, ${LOOKS[lookIndex].triangles} triangles`,
+        `shape     ${Object.entries(LOOKS[lookIndex].shape).map(([k, v]) => `${k} ${+v.toFixed(2)}`).join(', ')}`,
+        `control   ${SCHEMES[schemeIndex].label}${SCHEMES[schemeIndex].key === 'select' ? `   crown ${selected ? 'selected' : 'not selected'}` : ''}`,
+        `crown     ${Math.max(0, you.hp).toFixed(0)}/${you.maxHp} (${(100 * clamp01(you.hp / you.maxHp)).toFixed(0)} %)   ${f(Math.hypot(you.vx, you.vz))} cells/s`,
+        `          Cell (${Math.floor(you.x)}, ${Math.floor(you.z)})   ${order}`,
+        `escort    ${escort.length} alive, ${near} within ${FLAG_ROAM} cells   Guard Flag ${guardOn ? 'on' : 'off'}`,
+        `enemies   ${enemies.length} alive, nearest ${Number.isFinite(nearest) ? nearest.toFixed(1) : '–'} cells, ${attacking} within reach of your crown`,
+        `blue      crown ${Math.max(0, theirs.hp).toFixed(0)}/${theirs.maxHp}${theirs.dead ? ' (fallen)' : ''}`,
+        `fps       ${engine.getFps().toFixed(0)}   time ×${paused ? 0 : P.timeScale}`,
+      ].join('\n');
+    }
+  });
+  window.addEventListener('resize', () => engine.resize());
+  if (matchMedia('(max-width: 700px)').matches) $('panel').open = false;
+  window.__proto = { P, bodies, crowns: () => crowns, scene, engine, LOOKS, SCHEMES, step, setScheme, groundAt, goTo, die };
+}
+</script>
+</body>
+</html>

@@ -253,7 +253,7 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
 - [56 - Engaging visible enemies](issues/56-engage-visible-enemies.md) — Resolved 2026-12-11. **Every player unit engages, and every type strikes** (Ball 2 / 1500, Pyramid 4 / 2500 are new).
   - `chase ?? serveFlag ?? role` for every type and every Flag kind. The foe is the nearest visible non-Neutral unit within `CHASE_RANGE` (10 cells) of the unit. Stateless: once the foe is gone or out of range, `serveFlag` brings the unit back. The assignment stays.
   - Accepted limitations: a Flag has no pull while an enemy is within range, a Pyramid stops producing while it engages, and an Explore Ball can complete its Flag on a stale chase Unreachable.
-  - Fear is deferred to [57](issues/57-fear-gates-engaging.md). Directly controlled types are out of scope, since they conflict with [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md).
+  - Fear is deferred to [57](issues/57-fear-gates-engaging.md). Directly controlled types are out of scope, since they conflict with [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md). _(The Crown, [59](issues/59-crown-prototype.md), is the one directly controlled type.)_
   - Amends [44](issues/44-flag-look-prototype.md), engine ticket 26 decision 7. CONTEXT: **Flag** updated. Tests T56.1–2, T44.4 amended. Engine ticket 29.
 - [58 - Roam when there is nothing else to do](issues/58-roam-when-idle.md) — Resolved 2026-12-16. **Every unit Roams when it has nothing else to do**, Neutral and Pyramids included. In the demo, the long standing was mostly engine bug [27](../babylon-rts-engine/issues/27-unit-wedge-liveness.md) (34–49% of unit-ticks), then units with no target (21–22%).
   - One rule, two centres: the Flag's anchor, or the unit itself. Of two random Cells within `FLAG_ROAM_RANGE` (4) that aren't known to block, take the one closer to the centre. `scout`, `stand` and `SCOUT_RANGE` go away.
@@ -261,6 +261,13 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
   - Stateless pauses: a unit that would roam and stands at speed 0, with or without a target, re-picks with a 1-in-15 chance per Tick. This also frees roaming units stuck by 27. 27 stays open for moves with a goal.
   - Accepted: faster Pyramid production, more desertion, about 13 cells of drift per match, and leftover goal moves run out at full speed.
   - Amends [44](issues/44-flag-look-prototype.md), engine ticket 26 decision 7. CONTEXT: **Roam** new, **MoveIntent** and **Flag** updated. Tests T58.1–7. Engine tickets 30 and 31.
+- [59 - The Crown](issues/59-crown-prototype.md) — Answered 2026-12-16, look and control picked in [prototypes/crown.html](prototypes/crown.html). Each player Faction has exactly one **Crown**, the one unit its Player moves directly. Neutral has none.
+  - Look: a round, hollow, seven-point crown that Floats 0.1 cells up and turns once per 30 s. Collision radius 0.4 cells, MaxHealth 300, MaxSpeed 0.3 cells/s (slower than every unit, so it must be protected).
+  - Control: select it with a left-click, send it to a Cell with a right-click. Without a command it stays where it is. Its Behaviour only strikes (1 a Tick, reach 1.5 cells) and heals.
+  - An ordinary unit for fog, collision and Blocking cells. No Spawn, Morph, Conversion or Recruitment.
+  - When it dies, its Player has lost all control and their Flags go, while their units stay loyal. The last Player with a Crown wins and ends the Match. The last Crowns dying in one Tick is a draw.
+  - "No superhuman micro" kept without a cooldown: slow, inert and with automatic strikes, the Crown gains little from a command every Tick.
+  - Amends [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md) (Amended by 59), [19](issues/19-movement-model.md) (MoveIntent ownership), [39](issues/39-unit-motion-visual-hop-roll.md) (a third motion), [56](issues/56-engage-visible-enemies.md) (directly controlled types), [58](issues/58-roam-when-idle.md) (the Crown never roams), and Out of scope below. CONTEXT: **Crown**, **Float** and **Selection** new. **Match**, **Player**, **Player input**, **MoveIntent**, **Roam**, **Flag** and **UnitTypeVisual** updated. Tests T59.1–13, and T56.1, T58.4 and T58.6 amended. Engine tickets 32–35.
 
 ## Not yet specified
 
@@ -273,9 +280,10 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
 - Doctrine parameter sets, Flag volumes, and the `flagQuota` formula. These are intentionally deferred until after the first prototype ([22](issues/22-behavior-interface.md)). Flag kinds are set by [44](issues/44-flag-look-prototype.md): Attack, Guard, Persuade, Explore. → [54](issues/54-doctrine-params-flag-volumes-quota.md) (deferred until first prototype)
 - Tech-modified `weight` and `collisionRadius`. Tech may later change both (whether radius derives from weight is open). Deferred by [34](issues/34-pathfinding.md). It has to solve growth into overlap ([ADR 0009](docs/adr/0009-units-never-overlap.md)), the `MAX_STEP`, alignment (`alignOk`) and `MAX_RADIUS` bounds over every Tech state, and radius becoming an Observable field (mesh scale, [29](issues/29-mesh-submesh-customization.md)). → [51](issues/51-tech-modified-weight-radius.md) (blocked by 53)
 - Fear holding a unit back from engaging (user, 2026-12-11). [56](issues/56-engage-visible-enemies.md) made every player unit engage with no gate. Open: gate, shorter range or flight; which of courage, `caution`, Health and the odds count; whether a hurt unit that left its Flag still engages. → [57](issues/57-fear-gates-engaging.md)
+- **Resolved** by [59](issues/59-crown-prototype.md), kept here as a revisit note: a cooldown on the Crown move. Rejected for 3 special cases, as for Doctrine ([43](issues/43-doctrine-change-rate.md)). Revisit if AI Crown micro turns out to decide matches.
 
 ## Out of scope
 
-- Win/lose/draw/match-end logic — a game-content concern, not an engine-design concern for this map.
+- Win/lose/draw/match-end logic — a game-content concern, not an engine-design concern for this map. _(Except [59](issues/59-crown-prototype.md)'s Crown rule: a Player loses with their Crown, the last Crown standing wins, and the last Crowns dying in one Tick draw. Anything more, such as surrender, time limits or scores, stays out.)_
 - The AI player's actual decision-making strategy/algorithm — only the plug-in interface is in scope; the strategy itself is a separate future effort.
 - Level authoring/generation tooling — the level *data structure* is in scope (see [08](issues/08-level-content-scope.md)); how levels get designed or procedurally generated is external.

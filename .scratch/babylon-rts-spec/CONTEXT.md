@@ -9,7 +9,7 @@ One fixed, numbered step of the sim, always the same span of game time. Everythi
 _Avoid_: frame (that's the Renderer), step, turn
 
 **Match**:
-One game on one level, played by a fixed set of `Faction`s with one set of `UnitType`s, from one seed, and advanced `Tick` by `Tick`. It has no end of its own: whoever runs it decides when to stop.
+One game on one level, played by a fixed set of `Faction`s with one set of `UnitType`s, from one seed, and advanced `Tick` by `Tick`. It ends when at most one `Player`'s `Crown` is left: that Player wins. If the last Crowns die in the same Tick, it is a draw. Whoever runs it may still stop it sooner.
 _Avoid_: game, episode, session
 
 **Level**:
@@ -33,15 +33,19 @@ Code that watches every AI `Player`'s decisions, live or during a `Replay`, and 
 _Avoid_: logger, tracer, hook (unqualified)
 
 **Player input**:
-One change a `Player` asks for: a `Doctrine` change, placing or removing a `Flag`, or a `Tech state` decision. It takes effect at the start of the next `Tick`, and a replay records it with that tick.
+One change a `Player` asks for: a `Doctrine` change, placing or removing a `Flag`, a `Tech state` decision, or sending its `Crown` to a `Cell`. It takes effect at the start of the next `Tick`, and a replay records it with that tick. A Player whose Crown has died gives none.
 _Avoid_: command, order, action (unqualified)
+
+**Selection**:
+The own `Unit` a human `Player`'s UI has picked. Only a `Crown` can be selected. A left-click on it selects it and shows its ground ring, and a left-click anywhere else clears it. A right-click on a `Cell` then sends the selected Crown there, as a `Player input`. It is UI only: it never reaches SimCore, and an AI player has none.
+_Avoid_: focus, pick
 
 **UnitType**:
 The SimCore-side shared, immutable config every unit of one type carries: `{ id, collisionRadius, weight, maxSpeed(unit, faction), sightRange(unit, faction), behavior, maxHealth(faction), initialState(), traitRanges }`, with a marked extension point. Code-defined (a TypeScript registry entry, not JSON), so it can hold a Behaviour instance and functions directly. Its constants are authoritative — a `Unit` never overrides them. Carries zero Babylon dependency — appearance lives in the paired `UnitTypeVisual`. Distinct from a `Unit`, which is one placed instance of a `UnitType` and holds all the mutable per-instance state.
 _Avoid_: unit class, unit template, unit definition (unqualified — use "UnitType" for the SimCore config record)
 
 **UnitTypeVisual**:
-The Renderer-side appearance of a unit type: one mesh, built from geometric shapes, paired to a `UnitType` by shared `UnitTypeId`. Its footprint always stays inside the unit's `CollisionRadius` circle, and all of it shows the fill level (`Health` / `MaxHealth`). It also states whether the type moves with a `Hop` or a `Roll`. It depends only on `Observable field`s, so a unit looks the same to every viewer. Holds everything Babylon-touching, so it is absent from headless runs; it is not itself part of the sim.
+The Renderer-side appearance of a unit type: one mesh, built from geometric shapes, paired to a `UnitType` by shared `UnitTypeId`. Its footprint always stays inside the unit's `CollisionRadius` circle, and all of it shows the fill level (`Health` / `MaxHealth`). It also states whether the type moves with a `Hop`, a `Roll` or a `Float`. It depends only on `Observable field`s, so a unit looks the same to every viewer. Holds everything Babylon-touching, so it is absent from headless runs; it is not itself part of the sim.
 _Avoid_: mesh config, unit skin (unqualified — use "UnitTypeVisual")
 
 **UnitTypeId**:
@@ -92,6 +96,10 @@ _Avoid_: bounce, jump, bob
 How a type that doesn't `Hop` moves: it slides upright along the ground, and only its `Slosh` shows the motion. By convention, ball-shaped types roll.
 _Avoid_: spin, glide
 
+**Float**:
+How a `Crown` shows, at rest or moving: it hovers a tenth of a cell above the ground, turns about its own axis once every 30 s whatever its `Heading`, and leans a little into its motion. It is cosmetic and never part of the sim: for collision the Crown stands on the ground.
+_Avoid_: hover, fly, levitate
+
 **Corpse**:
 What the Renderer draws of a `Unit` after its death: its fill empties at once, it waits, then it rises, stretches and dissolves into the air above where the unit died ([55](issues/55-death-visual-ascend-prototype.md)). It exists only for units the viewer saw both alive and dying, has no body in the sim, blocks nothing and is seen by no unit. It's cosmetic, and absent from headless runs.
 _Avoid_: dead unit, ghost, body, wreck
@@ -101,11 +109,11 @@ The direction a `Unit` points on the ground plane, as a binary angle (4096 steps
 _Avoid_: orientation, rotation, facing (that's the camera), angle (unqualified)
 
 **MoveIntent**:
-A `Unit`'s wish to go somewhere: a target `Cell` plus a `PathStyle`, or nothing. It can optionally carry a fit radius, which delays arrival until a circle of that radius at the unit's position clears every `Blocking cell`. It can also say not to use `MaxSpeed`: then the unit moves at `ROAM_SPEED`, one slow speed for every type, or at its `MaxSpeed` if that is lower. Only the unit's Behaviour sets it. The engine carries it out and may fail to (see `MoveOutcome`).
+A `Unit`'s wish to go somewhere: a target `Cell` plus a `PathStyle`, or nothing. It can optionally carry a fit radius, which delays arrival until a circle of that radius at the unit's position clears every `Blocking cell`. It can also say not to use `MaxSpeed`: then the unit moves at `ROAM_SPEED`, one slow speed for every type, or at its `MaxSpeed` if that is lower. Only the unit's Behaviour sets it, except a `Crown`'s, which only its `Player` sets. The engine carries it out and may fail to (see `MoveOutcome`).
 _Avoid_: move order, move command, destination (unqualified)
 
 **Roam**:
-What a `Unit` does when it has nothing else to do: a slow move to a random `Cell` near a centre, with short pauses between moves. The centre is its `Flag`'s anchor, or the unit itself when it serves none. Of two random Cells within 4 cells of the centre, it takes the one closer to it, so a unit serving a Flag stays near it. A roaming unit that stands still, stuck or not, soon picks another Cell, so no unit stands still for long. Every unit roams, `Neutral` ones included. A chase, the way to a Flag's anchor and a morph fit are not roams, and run at full speed.
+What a `Unit` does when it has nothing else to do: a slow move to a random `Cell` near a centre, with short pauses between moves. The centre is its `Flag`'s anchor, or the unit itself when it serves none. Of two random Cells within 4 cells of the centre, it takes the one closer to it, so a unit serving a Flag stays near it. A roaming unit that stands still, stuck or not, soon picks another Cell, so no unit stands still for long. Every unit except a `Crown` roams, `Neutral` ones included. A chase, the way to a Flag's anchor and a morph fit are not roams, and run at full speed.
 _Avoid_: wander, stroll, idle walk, patrol
 
 **PathStyle**:
@@ -145,8 +153,12 @@ One side in a match. It owns `Unit`s and holds its own `Doctrine`, `Flag`s, tech
 _Avoid_: player, team, side (unqualified — use "Faction")
 
 **Player**:
-Whoever drives exactly one `Faction` from outside the sim. A player has three inputs: `Doctrine`, `Flag`s and `Tech state` decisions. They never command individual units. A human player and an AI player are equivalent.
+Whoever drives exactly one `Faction` from outside the sim. A player has four inputs: `Doctrine`, `Flag`s, `Tech state` decisions and moving its `Crown`. The Crown is the one unit they command, and they never command any other. When its Crown dies, the player has lost and has no inputs any more. A human player and an AI player are equivalent.
 _Avoid_: faction (for the driver), controller, user
+
+**Crown**:
+The one `Unit` per player `Faction` that its `Player` moves directly. Every `Level` places exactly one per player faction, and `Neutral` has none. No `Spawn`, `Morph`, `Conversion` or `Recruitment` makes, changes or takes one. It moves only when its Player sends it to a `Cell`, and otherwise stays where it is. Its `Behaviour` sets no `MoveIntent`, but strikes and heals like any unit's. Fog, collision and `Blocking cell`s treat it as any unit: it `Float`s only in its look. When it dies, its Player has lost: their `Flag`s are removed at once, and their units stay loyal and fight on. The last Player with a Crown wins the `Match`.
+_Avoid_: king, leader, hero, commander
 
 **Tech state**:
 A `Faction`'s current research choices. The `Player` decides them directly, and they can be either-or choices or steps in a tree, and can sometimes be reverted. `MaxHealth`, `MaxSpeed` and the like read it. When it changes, the faction's units are brought back within their new limits straight away.
@@ -201,7 +213,7 @@ A faction's standing parameters for one `UnitType` (e.g. "tanks: max cautious").
 _Avoid_: command, order, global config, settings
 
 **Flag**:
-A faction-owned marker with a kind and a volume. The kinds are Attack, Guard, Persuade (win over `Neutral` units) and Explore. Units serving it get as close as they can, then `Roam` within 4 cells of it. A unit that sees an enemy nearby leaves it for a while to fight, and stays assigned. It's anchored to a `Cell`. Only a Guard flag may instead be anchored to one of the faction's own units, and then it dies with that unit. A faction holds at most one flag per anchor: placing another there replaces it. Only its own faction sees it, in its `Faction view`, along with its kind, its volume and how many units serve it. Other factions never learn of it directly. It draws units to it through `Recruitment`, and every kind recruits.
+A faction-owned marker with a kind and a volume. The kinds are Attack, Guard, Persuade (win over `Neutral` units) and Explore. Units serving it get as close as they can, then `Roam` within 4 cells of it. A unit that sees an enemy nearby leaves it for a while to fight, and stays assigned. It's anchored to a `Cell`. Only a Guard flag may instead be anchored to one of the faction's own units, and then it dies with that unit. When a faction's `Crown` dies, all its flags are removed at once. A faction holds at most one flag per anchor: placing another there replaces it. Only its own faction sees it, in its `Faction view`, along with its kind, its volume and how many units serve it. Other factions never learn of it directly. It draws units to it through `Recruitment`, and every kind recruits.
 _Avoid_: command, order, waypoint, rally point, patrol (merged into Guard)
 
 **Flag completion**:

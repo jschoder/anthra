@@ -15,7 +15,7 @@ An engine split at a hard boundary:
 - **Renderer**: Babylon.js, receiving only a `Faction view` (pure data, posted in full every Tick from a Web Worker). It interpolates between the last two views and draws a minimalist isometric world: units as geometric meshes whose `Fill level` shows `Health`, fogged terrain blocks, and Flags.
 - **Headless harness**: a CLI over the same `Match` API (`run`, `replay`, `batch`). It produces self-contained `Replay`s and pluggable `Recorder` logs for training, and isolates each game in its own process.
 
-Players (human or AI, treated identically) never command units. They steer through `Doctrine`, `Flag`s and `Tech state` decisions, and every unit's stateless `Behaviour` decides for itself from its faction's fog-filtered view.
+Players (human or AI, treated identically) command no unit but one: their own `Crown`, which they can only send to a `Cell`. They steer everything else through `Doctrine`, `Flag`s and `Tech state` decisions, and every other unit's stateless `Behaviour` decides for itself from its faction's fog-filtered view. A player whose Crown falls has lost; the last player with a Crown wins (see "The Crown" below).
 
 ## User Stories
 
@@ -147,6 +147,14 @@ Players (human or AI, treated identically) never command units. They steer throu
 100. As a human Player, I want terrain drawn as same-height blocks with side faces only where needed and floor only on explored walkable cells, so that the map looks clean and seamless.
 101. As a human Player, I want maps up to 1024² to stay responsive, so that large battles are playable.
 
+### The Crown (any Player) [59]
+
+102. As a Player, I want exactly one Crown, the one unit I command, so that I have a single piece to protect and steer.
+103. As a Player, I want to send my Crown to a Cell and have it path there and stop, and stay put without a command, so that it goes only where I send it.
+104. As a human Player, I want to select my Crown with a left-click, see its ground ring, send it with a right-click, and clear the selection with a left-click elsewhere, so that commanding it is plain RTS input.
+105. As a Player, I want the Crown slow and weak (it strikes very little, and heals like any unit), so that I must guard it with my army and can't win by fast Crown micro.
+106. As a Player, I want to lose when my Crown falls, with my Flags removed and my inputs ended while my units stay loyal, and the last player with a Crown to win, so that the Match has a clear end.
+
 ## Implementation Decisions
 
 ### Architecture and boundaries
@@ -154,14 +162,14 @@ Players (human or AI, treated identically) never command units. They steer throu
 - **Two layers and a harness.** SimCore has no Babylon.js dependency [02] ([ADR 0004](../babylon-rts-spec/docs/adr/0004-unittype-sim-render-split.md)). The Renderer depends on SimCore types only for the view shape. The headless harness depends on SimCore only.
 - **SimCore runs in a Web Worker** in the browser build ([ADR 0012](../babylon-rts-spec/docs/adr/0012-simcore-in-web-worker.md), [30]). The Worker owns the Tick clock and posts a full, pure-data Faction view every Tick: grid data as transferable typed arrays, units and Flags as plain arrays. `cellAt` and `isVisible` are helpers on the receiving side. Headless runs call SimCore directly.
 - **Players receive only their Faction view** ([ADR 0011](../babylon-rts-spec/docs/adr/0011-players-receive-only-faction-view.md), [37]). The Renderer never reads raw SimCore state. The AI observation and the human Renderer's input are the same Faction view.
-- **Indirect control** ([ADR 0010](../babylon-rts-spec/docs/adr/0010-indirect-control-doctrine-flags.md), [22], [23], [36]): the only Player inputs are Doctrine changes, Flag placement and removal, and Tech state decisions. There are no unit commands and no Doctrine change-rate limit [43].
+- **Indirect control** ([ADR 0010](../babylon-rts-spec/docs/adr/0010-indirect-control-doctrine-flags.md), [22], [23], [36]): the only Player inputs are Doctrine changes, Flag placement and removal, Tech state decisions, and sending the faction's own Crown to a Cell. Moving the Crown is the one unit command, and it is limited to the Crown (see "The Crown" below). There is no Doctrine change-rate limit [43].
 - **Design map size 1024²** [47]. Views stay full; the receiver finds dirty chunks and fading cells by comparing with the previous view. Larger maps load but may be slow (fallback, not built: chunk diffs on the wire).
 
 ### Match API (the SimCore seam)
 
 - `createMatch(registry, level, config, seed)` → Match; `step(inputsByFaction)` → Tick; `factionView(factionId)`; `observerView()` [31], [33], ([ADR 0013](../babylon-rts-spec/docs/adr/0013-unittype-registry-injected.md)).
 - The UnitType registry is **injected**, not imported. `UnitTypeId` is a string-valued enum per registry (game registry and test registry each have their own).
-- A Match has no end of its own; the caller stops it.
+- With crowns in play (the registry has a crown type), a Match ends when at most one faction has a living Crown: `outcome = { winner }`, `null` for a draw, in every view, and `step` throws after it. Without crowns, a Match has no end of its own, and the caller stops it [59].
 - **Tick order** (final form after [22], [30], [34]): Inputs → Recruitment → Behaviours → commit → Effects → Pathing → Movement → Deaths → Terrain memory refresh.
 - **Inputs phase:** inputs that arrive during Tick N are applied first in Tick N+1, in (factionId, arrival order) in the browser and (factionId, index) headless, and stamped with that Tick for the Replay. Invalid inputs are dropped in the browser and abort a headless run.
 - `TICK_MS = 100` (10 Ticks/s) is an engine constant, not a Match config value [45]. Game speed and pause are wall-clock only: the Worker scales real time between Ticks. They are not inputs and are not recorded.
@@ -194,8 +202,9 @@ Players (human or AI, treated identically) never command units. They steer throu
   - `collisionRadius` is in sub-units, 1–450 [34].
   - `sightRange` returns a whole number of cells ≥ 0; anything else throws.
   - `weight` derives turnRate, accel, decel and stopTurnAngle via `K / weight` ([ADR 0007](../babylon-rts-spec/docs/adr/0007-inertial-steering.md)).
+  - An optional `crown: true` makes the type a Crown [59] (see "The Crown").
 - **Load-time asserts** over the registry: `MAX_STEP + 1 < 2·min(collisionRadius)`, `PROBE_STEP ≤ MAX_STEP` ([ADR 0008](../babylon-rts-spec/docs/adr/0008-endpoint-collision-global-step-cap.md), [21]), and `accel · ALIGN_SAFETY ≤ 500 − collisionRadius` [34]. Together these make tunnelling and diagonal seam-jumping impossible by construction.
-- **UnitTypeVisual** (Renderer) [29], [39]: `{ id, createMesh(scene), motion: Hop | Roll }`. It is one mesh, all of which fills, built synchronously from geometric shapes, with no asset files.
+- **UnitTypeVisual** (Renderer) [29], [39], [59]: `{ id, createMesh(scene), motion: Hop | Roll | Float }`. It is one mesh, all of which fills, built synchronously from geometric shapes, with no asset files.
   - The mesh's X/Z footprint lies inside a radius-1 circle, its origin is at the footprint centre, its base at Y = 0 and its front toward +X.
   - The Renderer scales it by `collisionRadius / 1000` and rotates it by Heading.
   - Renderer startup checks every visual eagerly and throws on any vertex outside the circle.
@@ -247,6 +256,21 @@ Players (human or AI, treated identically) never command units. They steer throu
   - Flag completion is decided only by an assigned unit, never by the engine.
 - **Recruitment:** while under its Quota, each Flag asks its faction's units nearest-unassigned-first through `considerFlag`, adding at most one unit per Tick and never sending units away. Units leave only voluntarily, or when the Flag dies. Conversion clears `flagAssignment`.
 - **Conversion to Neutral** is a self field applied at commit. Neutral → faction Conversion is deferred [52].
+
+### The Crown: the one exception to indirect control [59]
+
+- **One unit, one command.** The only unit any Player commands is its own faction's living Crown. The only command is `moveCrown { target: Cell }`: an on-map Cell the faction has explored. It sets the Crown's `moveIntent` to that Cell, on the plain shortest path (`CROWN_PATH_STYLE`), at full speed. Arrival, Unreachable and Pathing work as for any unit.
+- **Nothing beyond that.** Nothing else commands a unit: no stop, attack, follow, guard, patrol, formation or queued orders, no other unit type, and no other faction's unit. Allowing any of them needs a new decision amending [ADR 0010](../babylon-rts-spec/docs/adr/0010-indirect-control-doctrine-flags.md).
+- **The type.** A UnitType is a crown if it has `crown: true`. With a crown type in the registry, every Level places exactly one crown unit per player faction and none for Neutral, or it fails at load. Without one, none of this section applies; the fixture registry has none.
+- **Untouchable by the other mechanisms:**
+  - A crown's Behaviour never sets a `moveIntent`, converts or morphs, and no Spawn Effect makes a crown type. Any of these is a malformed result.
+  - Recruitment never asks a crown.
+  - Its Behaviour may only strike and heal: in the starter roster it deals 1 damage per Tick at reach 1500, and heals like any player unit.
+- **No rate limit.** "No superhuman micro" ([ADR 0010](../babylon-rts-spec/docs/adr/0010-indirect-control-doctrine-flags.md)) holds by design, not by a cooldown. The starter roster's Crown is slower than every unit (30 sub-units/Tick), brakes in 2 Ticks and reverses in 5, and strikes hit whatever is in reach, with nothing to dodge.
+- **An ordinary unit otherwise:** fog, collision, Blocking cells and Guard Flags treat it as any unit. Its Float is only its look.
+- **The fall.** When a faction's Crown dies, every Flag of that faction dies in the same Deaths phase, and every later input of that faction is invalid. Its units keep their faction and fight on. Its Doctrine and Tech state stay as they were.
+- **The end.** The Match ends when at most one faction has a living Crown; if the last ones die in the same Tick, it is a draw. `run` stops there, and stops calling a fallen faction's AI after its Crown's death Tick.
+- **Selection** is UI only, and only a human's own Crown can be selected. It never reaches SimCore.
 
 ### Effects
 
@@ -358,6 +382,7 @@ Players (human or AI, treated identically) never command units. They steer throu
 - **Motion visuals** [39]:
   - A Hop type's `hopHeight` = `clamp(HOP_K / weight, HOP_MIN, HOP_MAX)` with `HOP_MAX` = 0.2 cells. Its hop phase advances by interpolated distance / `HOP_STRIDE`. A stopping unit finishes its hop, then rests at y = 0.
   - A Roll type stays at y = 0.
+  - A Float type (the Crown) hovers `FLOAT_HOVER` (0.1 cells) above its Position and never hops. It turns once per `FLOAT_TURN_MS` (30 s) of sim time, from a phase set by its UnitId, whatever its Heading. It leans up to `FLOAT_LEAN` (3°) into its motion [59].
   - Slosh tilts the fill plane by at most `min(f, 1−f)`, around the mesh centre at the fill fraction.
 - **Faction colour** [24]:
   - A `FactionId → colour` table is built from config. `NEUTRAL_COLOUR` is a fixed near-white grey.
@@ -429,7 +454,7 @@ Engine constants live in code, and tests read them rather than assert their valu
 
 ## Out of Scope
 
-- Win, lose and draw logic, and match-end rules. They are game content; a Match ends only by `maxTicks` or an end predicate.
+- Win, lose and draw logic, and match-end rules, apart from the Crown's [59]. They are game content. Without crowns, a Match ends only by `maxTicks` or an end predicate.
 - The AI Player's decision-making strategy. Only the plug-in interface is in scope.
 - Level authoring or procedural generation tooling. Levels are external JSON input.
 - **Deferred until the first playable prototype** (open tickets in the Map; the engine ships their contracts only):
@@ -437,7 +462,7 @@ Engine constants live in code, and tests read them rather than assert their valu
   - Doctrine parameter sets, Flag volumes and the `flagQuota` formula [54];
   - Neutral → faction Conversion and direct capture, which the Persuade Flag's real effect depends on [52];
   - Tech-modified `weight` and `collisionRadius` [51], blocked by 53.
-- **Human input UI**: placing and removing Flags (cursor, invalid-placement feedback), Doctrine and Tech controls, minimap, labels, selection markers and private own-unit overlays [44], [29], [24]. Camera controls are in scope.
+- **Human input UI**: placing and removing Flags (cursor, invalid-placement feedback), Doctrine and Tech controls, minimap, labels, selection markers and private own-unit overlays [44], [29], [24]. Camera controls are in scope, and so is the Crown's input: Selection, the right-click move and the end screen [59].
 - A Doctrine change-rate limit (accepted as an AI speed edge; fallback: a per faction × UnitType cooldown) [43].
 - Chunk diffs on the wire, unit ghosts in fog, and `lastSeenTick` [47], [26], [48].
 - Alliances; engine-side combat (damage only through Behaviour Effects); a customisation hook on UnitTypeVisual beyond `motion`; asset files.
@@ -447,5 +472,5 @@ Engine constants live in code, and tests read them rather than assert their valu
 
 - **Contracts without content.** Recruitment needs a `flagQuota`, Flags need volumes, Doctrine needs a shape, and Tech state needs contents, all of which the Map deferred to after the first prototype. The engine implements the contracts (Doctrine shape declared per UnitType, Quota derived from volume and army size, Tech state as opaque plain data that clamps on change). Placeholder content must be marked provisional, so that [53]/[54] can replace it without engine changes.
 - **The game registry has no defined roster yet.** The Behaviour contract suite and the direction properties run over "every game UnitType", and T27.2 names four shapes (ball, cube, pyramid, d20). A minimal starter roster is needed for those tests and for a watchable AI-vs-AI browser Match. Its Behaviours and numbers are provisional game content, not engine decisions.
-- **Without the input UI** (out of scope), the browser build shows AI-vs-AI Matches and Replays from one Faction view or the Observer view. A human Player can't steer yet.
-- **Decision ticket index** (the Map's `issues/` folder): [13] coordinates, [14] Grid, [15]/[16] camera, [17]/[18] UnitType and Unit, [19] movement, [20]/[21] collision, [22] Behaviour, [23] factions, [24] colours, [25]/[26] fog, [27] fill rendering, [29] meshes, [30] Worker boundary, [31] harness, [32] batch, [33] tests, [34] pathfinding, [35] Morph/Spawn, [37] views, [39] hop/roll, [40] Corpse, [41] terrain rendering, [42] Traits, [43] Doctrine rate, [44] Flags, [45] tick rate, [46] starting units, [47] view size, [48] terrain change, [49] Effects, [50] make-way pattern. Superseded: [09], [10] (by 19/21), [28] (moot).
+- **Without the input UI** (out of scope), the browser build shows AI-vs-AI Matches and Replays from one Faction view or the Observer view. A human Player bound with `?play=<factionId>` can steer only its Crown [59].
+- **Decision ticket index** (the Map's `issues/` folder): [13] coordinates, [14] Grid, [15]/[16] camera, [17]/[18] UnitType and Unit, [19] movement, [20]/[21] collision, [22] Behaviour, [23] factions, [24] colours, [25]/[26] fog, [27] fill rendering, [29] meshes, [30] Worker boundary, [31] harness, [32] batch, [33] tests, [34] pathfinding, [35] Morph/Spawn, [37] views, [39] hop/roll, [40] Corpse, [41] terrain rendering, [42] Traits, [43] Doctrine rate, [44] Flags, [45] tick rate, [46] starting units, [47] view size, [48] terrain change, [49] Effects, [50] make-way pattern, [59] the Crown. Superseded: [09], [10] (by 19/21), [28] (moot).

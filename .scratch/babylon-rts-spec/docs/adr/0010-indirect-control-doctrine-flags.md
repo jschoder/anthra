@@ -19,3 +19,17 @@ It also suits AI Players ([36](../../issues/36-indirect-control-ai-benefits.md))
 - Credit assignment is harder for AI training. A fuzzy quota, recruitment that units can decline and autonomous Behaviours put many ticks between a Player input and its outcome.
 - Every Behaviour implements `considerFlag` as well as `update`. A unit leaves a flag only by its own choice, and a flag never sends units away.
 - Adding direct commands back later means reworking the inputs to the Behaviour view, the MoveIntent ownership in [19](../../issues/19-movement-model.md), and the AI API.
+
+## Amended by 59
+
+[59](../../issues/59-crown-prototype.md) adds the **Crown**: one unit per player Faction that its Player moves directly. It is the one exception to "never instruct individual units". Every other unit stays under indirect control.
+
+- A fourth Player input sends the Crown to a Cell. It sets the Crown's MoveIntent, which the Crown's Behaviour never sets. That Behaviour only strikes and heals. The input is not a Command, and Command stays retired.
+- "No superhuman micro" still holds, without a cooldown:
+  - A strike hits whatever is in reach each Tick, with no projectile, so there is nothing to dodge.
+  - The Crown is slower than every unit (0.3 cells/s), so it can't escape or kite.
+  - At weight 25 it speeds up at 1 cell/s² (the picked acceleration) and brakes at 2 cells/s². It needs 3 Ticks to reach full speed, 2 to stop and 5 to reverse, so a command every Tick gains almost nothing.
+  - A cooldown on the Crown move was rejected for the 3 special cases [43](../../issues/43-doctrine-change-rate.md) counted for a Doctrine cooldown. Revisit if AI Crown micro turns out to decide matches.
+- Inputs still don't scale with army size: each Player has one Crown.
+- The AI player's action set gains the Crown move.
+- The rework the last Consequence foresaw happens in part. MoveIntent ownership ([19](../../issues/19-movement-model.md)) gets one exception, and the AI API gains the Crown move. The Behaviour view is unchanged.
