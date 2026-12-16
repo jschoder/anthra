@@ -363,6 +363,20 @@ describe('stuck re-path', () => {
     expect(stuckBehindMover.length).toBeGreaterThan(0);
   });
 
+  // Engine limitation (issue 27): a unit touching a standing unit that lies between it and its waypoint can neither
+  // step nor be routed round it. Its stuck re-path keeps the same route, so the move never ends. This flips to a pass
+  // once 27 is fixed.
+  test.fails('engine issue 27: a unit wedged against a standing unit still ends its move, Arrived or Unreachable', () => {
+    // As the Pyramid in T44.4 met it: exactly touching a Post on (8, 8), headed for (9, 7) along a line into the Post.
+    const wedged = fixtureType('Wedged', { collisionRadius: 400, weight: 60, maxSpeed: () => 40, sightRange: () => 14, behavior: mover(cell(9, 7)) });
+    const units = [
+      { typeId: 'Wedged', factionId: 1, position: { x: 8092, z: 7994 }, heading: 3876 },
+      { typeId: 'Post', factionId: 1, position: centerOf(cell(8, 8)) },
+    ];
+    const match = createMatch({ Wedged: wedged, Post: fixtureType('Post') }, level(Array<string>(10).fill('.'.repeat(10)), 1, units), human(1), 0);
+    expect(ticksToOutcome(match, 10 * BLOCKED_REPATH_TICKS)).not.toBeNull();
+  });
+
   test('T34.15 overcrowded target: units fill the target cell until one stalls at its edge, and that one ends Unreachable while the rest end Arrived', () => {
     // Four small units queue along a 1-wide corridor for its last Cell, nearest first.
     const type = fixtureType('Queuer', { collisionRadius: 100, behavior: mover(cell(9, 0)) });

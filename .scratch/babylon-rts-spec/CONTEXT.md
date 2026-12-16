@@ -101,8 +101,12 @@ The direction a `Unit` points on the ground plane, as a binary angle (4096 steps
 _Avoid_: orientation, rotation, facing (that's the camera), angle (unqualified)
 
 **MoveIntent**:
-A `Unit`'s wish to go somewhere: a target `Cell` plus a `PathStyle`, or nothing. It can optionally carry a fit radius, which delays arrival until a circle of that radius at the unit's position clears every `Blocking cell`. Only the unit's Behaviour sets it. The engine carries it out and may fail to (see `MoveOutcome`).
+A `Unit`'s wish to go somewhere: a target `Cell` plus a `PathStyle`, or nothing. It can optionally carry a fit radius, which delays arrival until a circle of that radius at the unit's position clears every `Blocking cell`. It can also say not to use `MaxSpeed`: then the unit moves at `ROAM_SPEED`, one slow speed for every type, or at its `MaxSpeed` if that is lower. Only the unit's Behaviour sets it. The engine carries it out and may fail to (see `MoveOutcome`).
 _Avoid_: move order, move command, destination (unqualified)
+
+**Roam**:
+What a `Unit` does when it has nothing else to do: a slow move to a random `Cell` near a centre, with short pauses between moves. The centre is its `Flag`'s anchor, or the unit itself when it serves none. Of two random Cells within 4 cells of the centre, it takes the one closer to it, so a unit serving a Flag stays near it. A roaming unit that stands still, stuck or not, soon picks another Cell, so no unit stands still for long. Every unit roams, `Neutral` ones included. A chase, the way to a Flag's anchor and a morph fit are not roams, and run at full speed.
+_Avoid_: wander, stroll, idle walk, patrol
 
 **PathStyle**:
 How a `MoveIntent` weighs the route: how much it avoids fog, `Danger radius`es and `Crowding`, each as a graded number rather than a named mood. The unit's `Behaviour` works it out per intent from several factors, so a more scared unit avoids fog more.
@@ -197,7 +201,7 @@ A faction's standing parameters for one `UnitType` (e.g. "tanks: max cautious").
 _Avoid_: command, order, global config, settings
 
 **Flag**:
-A faction-owned marker with a kind and a volume. The kinds are Attack, Guard, Persuade (win over `Neutral` units) and Explore. Units serving it get as close as they can, then roam within 4 cells of it. A unit that sees an enemy nearby leaves it for a while to fight, and stays assigned. It's anchored to a `Cell`. Only a Guard flag may instead be anchored to one of the faction's own units, and then it dies with that unit. A faction holds at most one flag per anchor: placing another there replaces it. Only its own faction sees it, in its `Faction view`, along with its kind, its volume and how many units serve it. Other factions never learn of it directly. It draws units to it through `Recruitment`, and every kind recruits.
+A faction-owned marker with a kind and a volume. The kinds are Attack, Guard, Persuade (win over `Neutral` units) and Explore. Units serving it get as close as they can, then `Roam` within 4 cells of it. A unit that sees an enemy nearby leaves it for a while to fight, and stays assigned. It's anchored to a `Cell`. Only a Guard flag may instead be anchored to one of the faction's own units, and then it dies with that unit. A faction holds at most one flag per anchor: placing another there replaces it. Only its own faction sees it, in its `Faction view`, along with its kind, its volume and how many units serve it. Other factions never learn of it directly. It draws units to it through `Recruitment`, and every kind recruits.
 _Avoid_: command, order, waypoint, rally point, patrol (merged into Guard)
 
 **Flag completion**:

@@ -412,10 +412,7 @@ describe.each(servants)('T44.4 serving a Flag: %s', (_, gameTypeId) => {
   ];
 
   for (const [name, kind, options, ending] of roaming) {
-    // Engine limitation (issue 27): the Pyramid wedges against the Post it guards. Its stuck re-path keeps the same
-    // route, so its roam never ends Arrived or Unreachable. This flips to a pass once 27 is fixed.
-    const wedged = gameTypeId === UnitTypeId.Pyramid && options.onUnit === true;
-    (wedged ? test.fails : test)(
+    test(
       `T44.4 a unit serving ${name} moves toward its anchor until its approach ends, then roams to ever-changing targets within FLAG_ROAM_RANGE`,
       () => {
         const { seen, flags } = serve(kind, options);

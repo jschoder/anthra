@@ -39,23 +39,38 @@ describe('the demo Match', () => {
     for (const u of units) expect(Object.values(UnitTypeId)).toContain(u.typeId);
   });
 
+  test('T58.7 nobody stands for long: every Neutral unit and every Pyramid alive at Tick 300 has moved by then', async () => {
+    let last: ObserverView | undefined;
+    const { replay } = await playDemo(300, (view) => (last = view));
+    // Level unit k is UnitId k + 1.
+    const starts = (replay.level as { units: { position: { x: number; z: number } }[] }).units.map((u) => u.position);
+    const idle = last!.units.filter((u) => u.factionId === NEUTRAL || u.typeId === UnitTypeId.Pyramid);
+    expect(idle.length).toBeGreaterThan(0);
+    for (const u of idle) {
+      expect(u.id, `unit ${u.id} is from the Level`).toBeLessThanOrEqual(starts.length);
+      expect(u.position, `unit ${u.id}`).not.toEqual(starts[u.id - 1]);
+    }
+  }, LONG);
+
   test('is watchable: both AIs place Flags, units die, Pyramids spawn, and ascension morphs Cubes into D20s', async () => {
     const flagsBy = new Set<number>();
     let deaths = 0;
     let first: ObserverView | undefined;
     let last: ObserverView | undefined;
+    // Every unit ever seen as a Cube, spawned ones included: the starting ones may all die before ascension.
+    const cubes = new Set<number>();
     await playDemo(ASCENSION_TICK + 300, (view) => {
       first ??= view;
       last = view;
       for (const flag of view.flags) flagsBy.add(flag.factionId);
+      for (const u of view.units) if (u.typeId === UnitTypeId.Cube) cubes.add(u.id);
       deaths += view.deaths.length;
     });
     expect([...flagsBy].sort()).toEqual([1, 2]);
     expect(deaths).toBeGreaterThan(0);
     const lastId = Math.max(...last!.units.map((u) => u.id));
     expect(lastId, 'a spawned unit').toBeGreaterThan(first!.units.length);
-    const cubes = new Set(first!.units.filter((u) => u.typeId === UnitTypeId.Cube).map((u) => u.id));
     const morphed = last!.units.filter((u) => u.typeId === UnitTypeId.D20 && cubes.has(u.id));
-    expect(morphed.length, 'a starting Cube that is now a D20').toBeGreaterThan(0);
+    expect(morphed.length, 'a Cube that is now a D20').toBeGreaterThan(0);
   }, LONG);
 });

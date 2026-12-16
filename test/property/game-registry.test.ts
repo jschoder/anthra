@@ -3,15 +3,18 @@ import { afterAll, describe, expect } from 'vitest';
 import { DOCTRINE_PARAMS, type Decision, type DoctrineParam } from '../../src/game/doctrine';
 import { gameRegistries } from '../../src/game/registries';
 import { CHASE_RANGE, STRIKE } from '../../src/game/roster';
+import { ROAM_PAUSE } from '../../src/game/serveFlag';
 import { forcedMorph } from '../../src/game/tech';
 import { UnitTypeId } from '../../src/game/unitTypeId';
-import type { BehaviourResult } from '../../src/sim/behaviour';
+import type { BehaviourResult, MoveIntent } from '../../src/sim/behaviour';
 import { NEUTRAL } from '../../src/sim/config';
-import { type Position, SUB_UNITS, cell, cellOf, centerOf } from '../../src/sim/coords';
+import { type Cell, type Position, SUB_UNITS, cell, cellOf, centerOf } from '../../src/sim/coords';
+import { FLAG_ROAM_RANGE, FlagKind, FlagVolume } from '../../src/sim/flags';
+import { onMap } from '../../src/sim/grid';
 import type { SimState } from '../../src/sim/match';
 import { TRAIT_MAX, type TraitName } from '../../src/sim/traits';
-import type { Unit, UnitState } from '../../src/sim/unit';
-import type { BehaviourView, ObservableUnit, ViewUnit } from '../../src/sim/view';
+import { MoveOutcome, type Unit, type UnitState } from '../../src/sim/unit';
+import { type BehaviourView, type ObservableUnit, type ViewUnit, cellAt } from '../../src/sim/view';
 import { type Scene, sceneOf, stateOf } from '../fixtures/scene';
 import { behaviourInputs, world } from '../fixtures/world';
 
@@ -92,6 +95,47 @@ function nearestFoes(unit: ViewUnit, view: BehaviourView, range: number): Observ
 
 /** The UnitIds a result's damage Effects target. */
 const damageTargets = (result: BehaviourResult) => (result.effects ?? []).flatMap((e) => (e.kind === 'damage' ? [e.target] : []));
+
+/** `c` lies within FLAG_ROAM_RANGE cells of `centre`. */
+const near = (c: Cell, centre: Cell) => (c.i - centre.i) ** 2 + (c.j - centre.j) ** 2 <= FLAG_ROAM_RANGE ** 2;
+
+/**
+ * T58.4's case: the centre `unit` roams around (its Flag's anchor, or its own Cell with no Flag), or undefined when it
+ * has something else to do: a due morph, leaving its Flag, a foe in sight within CHASE_RANGE, or an anchor it hasn't
+ * got as close to as it can. A held intent in range of the anchor counts as close; so does an ended move, Unreachable
+ * or in range, except for an Explore assignee, which completes instead.
+ */
+function roamCentre(unit: ViewUnit, view: BehaviourView, result: BehaviourResult): Cell | undefined {
+  if (forcedMorph(unit.typeId, view.tech) !== undefined || result.leaveFlag) return undefined;
+  if (unit.factionId !== NEUTRAL && nearestFoes(unit, view, CHASE_RANGE).length > 0) return undefined;
+  const flag = view.flags.find((f) => f.id === unit.flagAssignment);
+  if (!flag) return cellOf(unit.position);
+  const anchor = typeof flag.anchor === 'number' ? cellOf(view.ownUnits.find((u) => u.id === flag.anchor)!.position) : flag.anchor;
+  if (unit.moveIntent) return near(unit.moveIntent.target, anchor) ? anchor : undefined;
+  const ended = unit.moveOutcome === MoveOutcome.Unreachable || near(cellOf(unit.position), anchor);
+  return flag.kind !== FlagKind.Explore && ended ? anchor : undefined;
+}
+
+/** Ticks of draws T58.5 and T58.6 run over: about 200 roams. */
+const DRAW_TICKS = 200 * ROAM_PAUSE;
+
+/**
+ * The intents a `typeId` unit's Behaviour returns over DRAW_TICKS Ticks: unit 1 of `factionId`, alone at (5, 5) of an
+ * open 11×11 Grid, at `speed`, holding `held`, and with `anchor` serving an Attack Flag there.
+ */
+function intentsOver(typeId: string, factionId: number, anchor: Cell | undefined, held: MoveIntent | null, speed: number): MoveIntent[] {
+  const state = world(registry, Array(11).fill('.'.repeat(11)), 1, [{ typeId, factionId, position: centerOf(cell(5, 5)) }]);
+  const unit = state.units.byId.get(1)! as { -readonly [K in keyof Unit]: Unit[K] };
+  Object.assign(unit, { moveIntent: held, speed });
+  if (anchor) {
+    state.factions[1]!.flags.push({ id: ++state.lastFlagId, factionId: 1, kind: FlagKind.Attack, volume: FlagVolume.Low, anchor });
+    unit.flagAssignment = state.lastFlagId;
+  }
+  return Array.from({ length: DRAW_TICKS }, (_, t) => {
+    const { unit: seen, view } = behaviourInputs(registry, state, 1, t + 1);
+    return registry[typeId]!.behavior.update(seen, view).moveIntent;
+  }).filter((intent): intent is MoveIntent => intent !== undefined && intent !== null);
+}
 
 /** Scenes where T34.22 saw a MoveIntent, over every game type: a guard against a vacuous property. */
 let withIntent = 0;
@@ -177,8 +221,9 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
       const intent = result.moveIntent === undefined ? unit.moveIntent : result.moveIntent;
       expect(foes.map((f) => cellOf(f.position))).toContainEqual(intent?.target);
       expect(result.completeFlag).toBeUndefined();
-      // Holding that intent, as commit leaves it, it keeps it; holding none, it picks that same intent.
-      for (const held of [intent, null]) {
+      // Holding that intent, as commit leaves it, it keeps it; holding none, or a slow one to the same Cell ([58]), it
+      // picks that same intent.
+      for (const held of [intent, null, intent && { ...intent, useMaxSpeed: false }]) {
         Object.assign(state.units.byId.get(scene.subjectId)!, { moveIntent: structuredClone(held), moveOutcome: null });
         const again = behaviourInputs(registry, state, scene.subjectId, scene.tick);
         const returned = behavior.update(again.unit, again.view).moveIntent;
@@ -186,6 +231,79 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
       }
     },
   );
+
+  /** Intents T58.4 checked, by case: guards against vacuous properties. */
+  const roamed = { roam: 0, other: 0 };
+  afterAll(() => {
+    for (const [name, n] of Object.entries(roamed)) expect(n, `T58.4 saw no ${name} intent`).toBeGreaterThan(0);
+  });
+
+  test.prop([sceneOf(registry, typeId)])(
+    'T58.4 with nothing else to do, a unit roams slowly to a Cell near its centre that it may stand on; no other intent is slow',
+    (scene) => {
+      const state = stateOf(registry, scene);
+      // The re-pick fires on about 1 Tick in ROAM_PAUSE: a run of Ticks' draws sees some.
+      for (let k = 0; k < ROAM_PAUSE; k++) {
+        const { unit, view } = behaviourInputs(registry, state, scene.subjectId, scene.tick + k);
+        const result = registry[typeId]!.behavior.update(unit, view);
+        const intent = result.moveIntent;
+        if (!intent) continue;
+        const centre = roamCentre(unit, view, result);
+        if (centre === undefined) {
+          roamed.other++;
+          expect(intent.useMaxSpeed).not.toBe(false);
+          continue;
+        }
+        roamed.roam++;
+        const { target } = intent;
+        expect(intent.useMaxSpeed).toBe(false);
+        expect(near(target, centre), `(${target.i}, ${target.j}) from (${centre.i}, ${centre.j})`).toBe(true);
+        expect(onMap(view.bounds, target)).toBe(true);
+        expect(target).not.toEqual(cellOf(unit.position));
+        expect(cellAt(view, target)?.height ?? 0).toBe(0);
+      }
+    },
+  );
+
+  describe.each([
+    ['serving no Flag', 1, undefined],
+    ['of Neutral', NEUTRAL, undefined],
+    ['serving a Flag', 1, cell(4, 6)],
+  ] as const)('a lone standing unit %s', (_, factionId, anchor) => {
+    const centre = anchor ?? cell(5, 5);
+    const roamsOver = (held: MoveIntent | null, speed: number) => intentsOver(typeId, factionId, anchor, held, speed);
+    const distance = (c: Cell) => Math.hypot(c.i - centre.i, c.j - centre.j);
+    const mean = (cells: readonly Cell[]) => cells.reduce((sum, c) => sum + distance(c), 0) / cells.length;
+
+    test('T58.5 its roam targets lie closer to the centre, on average, than the Cells it may pick', () => {
+      const candidates = Array.from({ length: 121 }, (_, k) => cell(Math.floor(k / 11), k % 11)).filter((c) => near(c, centre) && !(c.i === 5 && c.j === 5));
+      // The expected distance of the closer of two picks: below the plain mean, by a margin a single pick won't reach.
+      const closerOfTwo = candidates.reduce((sum, a) => sum + candidates.reduce((s, b) => s + Math.min(distance(a), distance(b)), 0), 0) / candidates.length ** 2;
+      const targets = roamsOver(null, 0).map((intent) => intent.target);
+      expect(targets.length).toBeGreaterThan(0);
+      expect(mean(targets)).toBeLessThan((mean(candidates) + closerOfTwo) / 2);
+    });
+
+    test('T58.6 at speed 0 it starts a new roam on about 1 Tick in ROAM_PAUSE, holding one or not; moving on one, it keeps it', () => {
+      const fresh = roamsOver(null, 0);
+      // Serving a Flag, a roam to the anchor's own Cell: still a roam, not the approach.
+      const held = { ...fresh[0]!, target: anchor ?? fresh[0]!.target };
+      const repicks = roamsOver(held, 0);
+      for (const roams of [fresh, repicks]) {
+        expect(roams.length / DRAW_TICKS).toBeGreaterThan(0.75 / ROAM_PAUSE);
+        expect(roams.length / DRAW_TICKS).toBeLessThan(1.25 / ROAM_PAUSE);
+      }
+      for (const intent of repicks) expect(intent).not.toEqual(held);
+      expect(roamsOver(held, 1)).toEqual([]);
+    });
+  });
+
+  test('T44.4 holding its approach at speed 0, a unit serving a Flag keeps it on every Tick: it is not a roam', () => {
+    const anchor = cell(10, 10);
+    const [approach] = intentsOver(typeId, 1, anchor, null, 0);
+    expect(approach).toEqual({ target: anchor, style: approach!.style });
+    expect(intentsOver(typeId, 1, anchor, approach!, 0)).toEqual([]);
+  });
 
   test('T56.1 a foe at CHASE_RANGE is engaged, one just beyond it is not', () => {
     /** The subject's target, at (0, 0) of a corridor, with a faction-2 Cube `gap` cells down it, seen by a Ball beside it. */

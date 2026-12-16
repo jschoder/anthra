@@ -9,7 +9,8 @@ import { type FactionView, type ViewUnit, behaviourView, buildFactionView } from
 
 /**
  * How far, in cells, a unit serving a Flag roams from its anchor once it has got as close as it can ([44]): a Cell
- * within this Euclidean disc of the anchor's Cell. The engine never reads it; Behaviours do.
+ * within this Euclidean disc of the anchor's Cell. It is also how far a unit serving no Flag roams from its own Cell
+ * ([58]). The engine never reads it; Behaviours do.
  */
 export const FLAG_ROAM_RANGE = 4;
 

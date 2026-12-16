@@ -125,6 +125,7 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T37.2 Other-faction units in a Faction view carry no `flagAssignment`, `state`, `traits`, `moveIntent`, `path` or `moveOutcome`.
 - T37.3 An own Flag in the Faction view shows its kind, its volume and an assigned count equal to the number of own units assigned to it. It shows no quota.
 - T37.5 The Observer view contains every faction's Flags. Binding it to a Player in match config is rejected.
+- T58.1 A `moveIntent` whose `useMaxSpeed` is present and not a boolean is a malformed result and throws ([58](58-roam-when-idle.md)).
 
 **Fog ([25](25-fog-visibility-computation.md), [26](26-fog-state-representation.md))**
 - T25.1 A `sightRange` that returns a negative, fractional or NaN value throws. Range `0` gives exactly the origin cell.
@@ -161,6 +162,8 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T19.4 A blocked step leaves the position unchanged, sets speed to 0, increments `blockedTicks`, and still applies the turn.
 - T19.5 When two units contest a gap in one tick, the lower `UnitId` wins, reproducibly.
 - T19.6 Lifecycle: Arrived, Unreachable, stuck → re-path → Unreachable, cancel → coast to a stop, and a new intent resets `moveOutcome`.
+- T58.2 Roam speed ([58](58-roam-when-idle.md)): a unit whose intent has `useMaxSpeed: false` never exceeds `min(ROAM_SPEED, MaxSpeed, MAX_STEP)`, also for a type whose `MaxSpeed` is below `ROAM_SPEED`. Without the field, or with `true`, the cap stays `min(MaxSpeed, MAX_STEP)`.
+- T58.3 Changing only `useMaxSpeed` on a held intent doesn't re-path, and the new cap applies from that Tick ([58](58-roam-when-idle.md)).
 
 **Collision ([20](20-collision-unit-vs-unit.md), [21](21-collision-unit-vs-height1-cell.md))**
 - T20.4 Every faction pair collides, same faction included.
@@ -195,6 +198,7 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T44.2 Placing a Flag on an anchor the faction already flags kills the old Flag, clears its assignees and adds a new Flag with a fresh `FlagId`. Another faction's Flag on the same Cell is untouched.
 - T44.3 `completeFlag` at commit kills the unit's assigned Flag and clears all its assignees. Two assignees completing in one tick kill it once. An unassigned unit's `completeFlag` changes nothing.
 - T44.4 Behaviour contract, every kind, while no visible non-Neutral unit is within `CHASE_RANGE` of the unit ([56](56-engage-visible-enemies.md)): a unit serving a Flag moves toward its anchor until Arrived or Unreachable. After that, every move target lies within `FLAG_ROAM_RANGE` (4 cells) of the anchor, and targets keep changing. An Explore assignee completes its Flag instead.
+- T58.7 Nobody stands for long ([58](58-roam-when-idle.md)): in the demo Match, seed 1, every Neutral unit and every Pyramid alive at Tick 300 has changed Position by then.
 
 **Factions ([23](23-faction-ownership-model.md), [24](24-faction-color-config.md))**
 - T23.1 A hostile Effect from a Neutral emitter is dropped, including one emitted in the same tick its unit converts.
@@ -268,6 +272,9 @@ A ticket resolved later adds its test cases here as `T<its number>.<n>`, under t
 - T42.9 For every pair of game UnitTypes, top-level `UnitState` fields with the same name have the same shape.
 - T56.1 Engage ([56](56-engage-visible-enemies.md)): for every game UnitType, on random fixture worlds, a player unit that is not due to morph and not leaving its Flag, with a visible non-Neutral unit of another faction within `CHASE_RANGE` (10 cells), returns a `moveIntent` toward the nearest such unit's Cell, or keeps it if it already holds that intent. This holds with or without a Flag assignment, and the assignment is kept. Neutral units never count as foes, and a Neutral unit never engages.
 - T56.2 Strike ([56](56-engage-visible-enemies.md)): for every game UnitType, a player unit emits one damage Effect on the nearest visible non-Neutral unit of another faction within its type's reach, every Tick. A Neutral unit never does.
+- T58.4 Roam ([58](58-roam-when-idle.md)): for every game UnitType, on random fixture worlds, a unit not due to morph, not leaving its Flag, with no visible non-Neutral unit of another faction within `CHASE_RANGE`, and serving no Flag or already within `FLAG_ROAM_RANGE` of its anchor, Neutral units included: every new `moveIntent` it returns has `useMaxSpeed: false` and a target within `FLAG_ROAM_RANGE` of its centre (the anchor's Cell, or its own Cell with no Flag), on the map, not its own Cell and not known to block. A chase, an approach to the anchor and a morph fit never set `useMaxSpeed: false`.
+- T58.5 Roam bias ([58](58-roam-when-idle.md)): for a fixed scene and every game UnitType, over many Ticks of draws, the mean distance of roam targets from the centre is below the mean over all candidate Cells.
+- T58.6 Re-pick ([58](58-roam-when-idle.md)): for every game UnitType, a unit as in T58.4 standing at speed 0, with no intent or holding one, returns a new roam on some Ticks' draws and nothing on others, at a share near 1 in 15. Moving (speed above 0) on a held intent, it keeps that intent.
 
 ### 4. Harness
 

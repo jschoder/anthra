@@ -255,6 +255,12 @@ A written architecture/design spec for a 3D RTS game engine (Babylon.js + TypeSc
   - Accepted limitations: a Flag has no pull while an enemy is within range, a Pyramid stops producing while it engages, and an Explore Ball can complete its Flag on a stale chase Unreachable.
   - Fear is deferred to [57](issues/57-fear-gates-engaging.md). Directly controlled types are out of scope, since they conflict with [ADR 0010](docs/adr/0010-indirect-control-doctrine-flags.md).
   - Amends [44](issues/44-flag-look-prototype.md), engine ticket 26 decision 7. CONTEXT: **Flag** updated. Tests T56.1–2, T44.4 amended. Engine ticket 29.
+- [58 - Roam when there is nothing else to do](issues/58-roam-when-idle.md) — Resolved 2026-12-16. **Every unit Roams when it has nothing else to do**, Neutral and Pyramids included. In the demo, the long standing was mostly engine bug [27](../babylon-rts-engine/issues/27-unit-wedge-liveness.md) (34–49% of unit-ticks), then units with no target (21–22%).
+  - One rule, two centres: the Flag's anchor, or the unit itself. Of two random Cells within `FLAG_ROAM_RANGE` (4) that aren't known to block, take the one closer to the centre. `scout`, `stand` and `SCOUT_RANGE` go away.
+  - Slow: `MoveIntent.useMaxSpeed: false` caps the speed at `min(ROAM_SPEED, MaxSpeed, MAX_STEP)`. `ROAM_SPEED = 25` is a SimCore constant, the same for every type.
+  - Stateless pauses: a unit that would roam and stands at speed 0, with or without a target, re-picks with a 1-in-15 chance per Tick. This also frees roaming units stuck by 27. 27 stays open for moves with a goal.
+  - Accepted: faster Pyramid production, more desertion, about 13 cells of drift per match, and leftover goal moves run out at full speed.
+  - Amends [44](issues/44-flag-look-prototype.md), engine ticket 26 decision 7. CONTEXT: **Roam** new, **MoveIntent** and **Flag** updated. Tests T58.1–7. Engine tickets 30 and 31.
 
 ## Not yet specified
 

@@ -122,3 +122,7 @@ Prototype: [prototypes/flag2.html](../prototypes/flag2.html), a copy of [flags.h
 ## Amended by 56
 
 [56](56-engage-visible-enemies.md): "get close, then roam" applies only while no enemy is engaged. Every player unit first heads for the nearest visible non-Neutral unit within `CHASE_RANGE` (10 cells) of itself, whatever the Flag's kind, and keeps its assignment. `serveFlag` brings it back once the foe dies, leaves sight or leaves the range.
+
+## Amended by 58
+
+[58](58-roam-when-idle.md): the roam is now a **Roam**. Of two random Cells within `FLAG_ROAM_RANGE` of the anchor, the unit takes the one closer to it, at `ROAM_SPEED` (`useMaxSpeed: false`). It pauses at random between roams, about 1.5 s on average, and a roaming unit that stands still (stuck or not) soon picks another Cell. Units serving no Flag Roam the same way, centred on themselves.
