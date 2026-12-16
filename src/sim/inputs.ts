@@ -1,10 +1,14 @@
-import { checkedCell, fail, fields, plainData, sameShape, unitTypeId } from './behaviour';
+import { type PathStyle, checkedCell, fail, fields, plainData, sameShape, unitTypeId } from './behaviour';
 import type { FactionId } from './config';
 import { FlagKind, FlagVolume, killFlags, sameAnchor } from './flags';
 import { onMap } from './grid';
 import type { InputsByFaction, OnInvalidInput, PlayerInput, SimState } from './match';
 import { maxSpeed } from './movement';
-import type { UnitTypeRegistry } from './unitType';
+import { setMoveIntent } from './path';
+import { type UnitTypeRegistry, crownOf, fallen } from './unitType';
+
+/** The plain shortest path a `moveCrown` sends a Crown on: its Player picked the Cell, so Doctrine has no say ([59]). */
+export const CROWN_PATH_STYLE: PathStyle = Object.freeze({ fogCost: 1, dangerCost: 0, crowdCost: 0 });
 
 /** An invalid Player input of faction `factionId`: headless, an AI bug that aborts the run like a throw ([31]). */
 export class InvalidInputError extends Error {
@@ -42,14 +46,15 @@ export function applyInputs(
 
 /**
  * Throws unless `input` is a well-formed Player input for player faction `factionId` in `state` as the inputs before
- * it left it. Neutral has no Player ([23]).
+ * it left it. Neutral has no Player ([23]), and a fallen faction, whose crown is dead, has none any more ([59]).
  */
 function checkInput(registry: UnitTypeRegistry, state: SimState, factionId: FactionId, input: unknown, path: string): void {
   const playerFactions = state.factions.length - 1;
   if (!Number.isInteger(factionId) || factionId < 1 || factionId > playerFactions) {
     fail(path, `a player faction 1..${playerFactions}`, factionId);
   }
-  const r = fields(input, path, ['kind', 'typeId', 'doctrine', 'tech', 'flagKind', 'volume', 'anchor', 'flagId']);
+  if (fallen(registry, state.units.byId.values(), factionId)) throw new Error(`${path}: faction ${factionId} has fallen (its crown is dead)`);
+  const r = fields(input, path, ['kind', 'typeId', 'doctrine', 'tech', 'flagKind', 'volume', 'anchor', 'flagId', 'target']);
   switch (r.kind) {
     case 'doctrine':
       fields(input, path, ['kind', 'typeId', 'doctrine']);
@@ -72,8 +77,13 @@ function checkInput(registry: UnitTypeRegistry, state: SimState, factionId: Fact
         fail(`${path}.flagId`, `a FlagId of one of faction ${factionId}'s Flags`, r.flagId);
       }
       return;
+    case 'moveCrown':
+      fields(input, path, ['kind', 'target']);
+      if (!crownOf(registry, state.units.byId.values(), factionId)) throw new Error(`${path}: faction ${factionId} has no living crown`);
+      checkExploredCell(state, factionId, r.target, `${path}.target`);
+      return;
     default:
-      fail(`${path}.kind`, 'doctrine, tech, placeFlag or removeFlag', r.kind);
+      fail(`${path}.kind`, 'doctrine, tech, placeFlag, removeFlag or moveCrown', r.kind);
   }
 }
 
@@ -84,7 +94,12 @@ function checkAnchor(state: SimState, factionId: FactionId, kind: FlagKind, anch
     if (state.units.byId.get(anchor)?.factionId !== factionId) fail(path, `a UnitId of faction ${factionId}`, anchor);
     return;
   }
-  const c = checkedCell(anchor, path);
+  checkExploredCell(state, factionId, anchor, path);
+}
+
+/** An on-map Cell the faction has explored: a Flag's Cell anchor, or a Crown's target ([44], [59]). */
+function checkExploredCell(state: SimState, factionId: FactionId, value: unknown, path: string): void {
+  const c = checkedCell(value, path);
   const { depth } = state.grid;
   if (!onMap(state.grid, c) || !state.factions[factionId]!.terrainMemory.explored[c.i * depth + c.j]) {
     throw new Error(`${path}: expected a Cell faction ${factionId} has explored, got (${c.i}, ${c.j})`);
@@ -97,10 +112,15 @@ function oneOf(value: unknown, values: readonly string[], path: string): void {
 
 /**
  * Applies a checked input. A Tech change, a revert included, brings the faction's units within their new limits at
- * once ([18], [23]): health and speed are clamped, never raised.
+ * once ([18], [23]): health and speed are clamped, never raised. A `moveCrown` writes the Crown's MoveIntent as a
+ * committed result would, at full speed ([59]).
  */
 function applyInput(registry: UnitTypeRegistry, state: SimState, factionId: FactionId, input: PlayerInput): void {
   const faction = state.factions[factionId]!;
+  if (input.kind === 'moveCrown') {
+    setMoveIntent(crownOf(registry, state.units.byId.values(), factionId)!, { target: input.target, style: CROWN_PATH_STYLE });
+    return;
+  }
   if (input.kind === 'doctrine') {
     faction.doctrine[input.typeId] = structuredClone(input.doctrine);
     return;

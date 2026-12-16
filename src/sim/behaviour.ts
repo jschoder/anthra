@@ -92,14 +92,20 @@ const TRUE_FIELDS = ['leaveFlag', 'completeFlag', 'convertToNeutral'];
 /**
  * Returns `result` if it is a well-formed BehaviourResult for a unit of `context.type`; otherwise throws, naming
  * the first malformed field under `path`. `state` must hold its type's `initialState()` fields, each plain data
- * under the value rule ([18]). Range and Line of sight are the Behaviour's contract, not checked here ([49]).
+ * under the value rule ([18]). A crown's result holds no `moveIntent`, `convertToNeutral` or `morph`, and no Spawn or
+ * Morph makes a crown ([59]). Range and Line of sight are the Behaviour's contract, not checked here ([49]).
  */
 export function validateResult(result: unknown, context: ResultContext, path = 'result'): BehaviourResult {
   const r = fields(result, path, RESULT_FIELDS);
+  if (context.type.crown) {
+    if (r.moveIntent !== undefined) fail(`${path}.moveIntent`, "none (a crown's MoveIntent comes from its Player)", r.moveIntent);
+    if (r.convertToNeutral !== undefined) fail(`${path}.convertToNeutral`, 'none (a crown never converts)', r.convertToNeutral);
+    if (r.morph !== undefined) fail(`${path}.morph`, 'none (a crown never morphs)', r.morph);
+  }
   if (r.state !== undefined) sameShape(r.state, context.type.initialState(), `${path}.state`);
   if (r.moveIntent !== undefined && r.moveIntent !== null) moveIntent(r.moveIntent, `${path}.moveIntent`);
   for (const name of TRUE_FIELDS) if (r[name] !== undefined && r[name] !== true) fail(`${path}.${name}`, 'true', r[name]);
-  if (r.morph !== undefined) unitTypeId(r.morph, `${path}.morph`, context.registry);
+  if (r.morph !== undefined) noCrownTypeId(r.morph, `${path}.morph`, context.registry);
   if (r.effects !== undefined) {
     if (!Array.isArray(r.effects)) fail(`${path}.effects`, 'an array', r.effects);
     r.effects.forEach((e, k) => effect(e, `${path}.effects[${k}]`, context));
@@ -130,7 +136,7 @@ function effect(value: unknown, path: string, context: ResultContext): void {
     }
     case 'spawn': {
       const e = fields(value, path, ['kind', 'typeId', 'position', 'heading', 'traits']);
-      unitTypeId(e.typeId, `${path}.typeId`, context.registry);
+      noCrownTypeId(e.typeId, `${path}.typeId`, context.registry);
       const position = fields(e.position, `${path}.position`, ['x', 'z']);
       safeInteger(position.x, `${path}.position.x`);
       safeInteger(position.z, `${path}.position.z`);
@@ -160,6 +166,12 @@ export function checkedCell(value: unknown, path: string): Cell {
 
 export function unitTypeId(value: unknown, path: string, registry: UnitTypeRegistry): void {
   if (typeof value !== 'string' || !Object.hasOwn(registry, value)) fail(path, 'a UnitTypeId of the registry', value);
+}
+
+/** A UnitTypeId of the registry whose type is no crown: no Spawn or Morph makes one ([59]). */
+function noCrownTypeId(value: unknown, path: string, registry: UnitTypeRegistry): void {
+  unitTypeId(value, path, registry);
+  if (registry[value as string]!.crown) fail(path, 'a UnitTypeId of a type that is no crown', value);
 }
 
 /** Throws unless `value` is a plain record with exactly `like`'s top-level fields, each plain data: a UnitState or a Doctrine. */

@@ -1,4 +1,5 @@
 import type { Behaviour } from './behaviour';
+import type { FactionId } from './config';
 import type { Doctrine, Faction } from './faction';
 import { MAX_STEP, PROBE_STEP, alignOk, checkStepBounds } from './movement';
 import { TRAIT_MAX, TRAIT_NAMES, type TraitRanges } from './traits';
@@ -28,12 +29,30 @@ export interface UnitType {
   defaultDoctrine(): Doctrine;
   /** Where Spawn rolls each trait (ADR 0016). */
   readonly traitRanges: TraitRanges;
+  /** Makes the type a Crown: the one unit per player faction that its Player moves ([59]). Absent means not a crown. */
+  readonly crown?: true;
 }
 
 /** Keyed by a string-valued `UnitTypeId` enum per registry. Injected into `createMatch`, never imported by SimCore (ADR 0013). */
 export type UnitTypeRegistry = Readonly<Record<string, UnitType>>;
 
-/** Throws unless every UnitType keeps within the engine's bounds ([17], [20], [21], [34], [42]). */
+/** Crowns are in play when the registry has a crown type ([59]). Without one, no crown rule applies. */
+export function crownsInPlay(registry: UnitTypeRegistry): boolean {
+  return Object.values(registry).some((type) => type.crown === true);
+}
+
+/** `factionId`'s crown among `units`, or undefined if it has no living one ([59]). */
+export function crownOf<U extends Pick<Unit, 'typeId' | 'factionId'>>(registry: UnitTypeRegistry, units: Iterable<U>, factionId: FactionId): U | undefined {
+  for (const unit of units) if (unit.factionId === factionId && registry[unit.typeId]!.crown) return unit;
+  return undefined;
+}
+
+/** Whether `factionId` has fallen among `units`: crowns are in play and it has no living crown, so no Player inputs ([59]). */
+export function fallen(registry: UnitTypeRegistry, units: Iterable<Pick<Unit, 'typeId' | 'factionId'>>, factionId: FactionId): boolean {
+  return crownsInPlay(registry) && !crownOf(registry, units, factionId);
+}
+
+/** Throws unless every UnitType keeps within the engine's bounds ([17], [20], [21], [34], [42], [59]). */
 export function validateRegistry(registry: UnitTypeRegistry): void {
   const types = Object.entries(registry);
   for (const [key, type] of types) {
@@ -50,6 +69,7 @@ export function validateRegistry(registry: UnitTypeRegistry): void {
       integerIn(range.min, `${path}.traitRanges.${name}.min`, 0, TRAIT_MAX);
       integerIn(range.max, `${path}.traitRanges.${name}.max`, range.min, TRAIT_MAX);
     }
+    if (type.crown !== undefined && type.crown !== true) fail(`${path}.crown`, 'true or absent', type.crown);
   }
   checkStepBounds(MAX_STEP, PROBE_STEP, Math.min(...types.map(([, type]) => type.collisionRadius)));
 }

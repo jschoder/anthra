@@ -1,7 +1,7 @@
 import type { FactionId } from '../sim/config';
 import { loadLevel } from '../sim/level';
 import { type PlayerInput, type Tick, createMatch } from '../sim/match';
-import type { UnitTypeRegistry } from '../sim/unitType';
+import { type UnitTypeRegistry, fallen } from '../sim/unitType';
 import type { HeadlessConfig } from './config';
 import type { Recorder } from './recorder';
 
@@ -23,6 +23,8 @@ export interface Checkpoint {
 export type EndReason =
   | { readonly reason: 'maxTicks' }
   | { readonly reason: 'predicate' }
+  /** The Match ended: `winner` is the last faction with a living crown, or null for a draw ([59]). */
+  | { readonly reason: 'outcome'; readonly winner: FactionId | null }
   /** `tick` is the last Tick the Match completed; `factionId` is set when an AI Player failed (on that Tick's view). */
   | { readonly reason: 'error'; readonly tick: Tick; readonly factionId?: FactionId; readonly message: string };
 
@@ -46,8 +48,8 @@ export interface Replay {
 /**
  * Re-runs a Replay from its seed, Level and stamped inputs to its final Tick. Throws if it is from another build, or
  * at the first checkpoint whose state hash differs, naming its Tick. A `recorder` gets the calls the run made: each
- * Player's decision Ticks come from its `decisionInterval`, its views are re-derived, and its inputs are the ones
- * stamped at the next Tick ([32]).
+ * Player's decision Ticks come from its `decisionInterval`, until its faction falls ([59]), its views are re-derived,
+ * and its inputs are the ones stamped at the next Tick ([32]).
  */
 export async function replayMatch(replay: Replay, unitTypes: UnitTypeRegistry, buildId: string, recorder?: Recorder): Promise<void> {
   if (replay.formatVersion !== REPLAY_FORMAT_VERSION) {
@@ -75,11 +77,12 @@ export async function replayMatch(replay: Replay, unitTypes: UnitTypeRegistry, b
       const { factionId, input } = replay.inputs[next]!;
       inputsByFaction.set(factionId, [...(inputsByFaction.get(factionId) ?? []), input]);
     }
-    const due = recorder ? players.filter((p) => tick % (p.player.decisionInterval ?? 1) === 0) : [];
-    const views = due.map((p) => match.factionView(p.id));
+    const views = (recorder ? players.filter((p) => tick % (p.player.decisionInterval ?? 1) === 0) : [])
+      .map((p) => match.factionView(p.id))
+      .filter((view) => !fallen(unitTypes, view.ownUnits, view.factionId));
     tick = match.step(inputsByFaction);
     verify();
-    for (const [k, p] of due.entries()) await recorder!.record(tick - 1, p.id, views[k]!, inputsByFaction.get(p.id) ?? []);
+    for (const view of views) await recorder!.record(tick - 1, view.factionId, view, inputsByFaction.get(view.factionId) ?? []);
   }
   await recorder?.end(replay.end, replay.finalTick);
 }

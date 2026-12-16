@@ -3,7 +3,7 @@ import type { FactionId } from '../sim/config';
 import { loadLevel } from '../sim/level';
 import { InvalidInputError } from '../sim/inputs';
 import { HASH_INTERVAL, type ObserverView, type PlayerInput, createMatch } from '../sim/match';
-import type { UnitTypeRegistry } from '../sim/unitType';
+import { type UnitTypeRegistry, fallen } from '../sim/unitType';
 import type { HeadlessConfig } from './config';
 import type { Recorder, RecorderRegistry } from './recorder';
 import { type Checkpoint, type EndReason, REPLAY_FORMAT_VERSION, type Replay, type StampedInput } from './replay';
@@ -19,7 +19,7 @@ export interface RunOptions {
   /** The Level JSON the config's `level` path holds. */
   readonly level: unknown;
   readonly buildId: string;
-  /** Checked after every step; true ends the run. */
+  /** Checked after every step that leaves the Match without an `outcome`; true ends the run. */
   readonly endPredicate?: (view: ObserverView) => boolean;
   /** Called with each AI decision once its inputs are applied, and at the end ([32]). */
   readonly recorder?: Recorder;
@@ -46,12 +46,15 @@ export async function runMatch(
   const play = async (): Promise<EndReason> => {
     for (;;) {
       if (tick >= config.maxTicks) return { reason: 'maxTicks' };
-      const due = players.filter((p) => tick % p.interval === 0);
-      const views = due.map((p) => match.factionView(p.id));
+      // A fallen faction has no inputs any more, so its AI is no longer asked ([59]).
+      const due = players
+        .filter((p) => tick % p.interval === 0)
+        .map((p) => ({ ...p, view: match.factionView(p.id) }))
+        .filter(({ view }) => !fallen(registries.unitTypes, view.ownUnits, view.factionId));
       // Every due AI is called (in faction order), then all are awaited together.
       const settled = await Promise.allSettled(
-        due.map(async (p, k) => {
-          const answer = await p.ai.act(views[k]!);
+        due.map(async (p) => {
+          const answer = await p.ai.act(p.view);
           if (!Array.isArray(answer)) throw new Error(`act must return an array of Player inputs, got ${String(answer)}`);
           return answer as readonly PlayerInput[];
         }),
@@ -71,10 +74,12 @@ export async function runMatch(
       if (tick % HASH_INTERVAL === 0) checkpoints.push({ tick, hash: match.stateHash() });
       // Recorded once applied, so a replay, which re-derives only applied decisions, makes the same calls ([32]).
       try {
-        for (const [k, p] of due.entries()) await recorder?.record(tick - 1, p.id, views[k]!, inputsByFaction.get(p.id)!);
+        for (const p of due) await recorder?.record(tick - 1, p.id, p.view, inputsByFaction.get(p.id)!);
       } catch (error) {
         return recorderError(tick, error);
       }
+      const outcome = match.outcome();
+      if (outcome) return { reason: 'outcome', winner: outcome.winner };
       if (endPredicate?.(match.observerView())) return { reason: 'predicate' };
     }
   };

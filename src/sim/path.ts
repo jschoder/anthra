@@ -16,6 +16,32 @@ export const BLOCKED_REPATH_TICKS = 10;
 export const REPATH_RADIUS = 2;
 
 /**
+ * Writes `intent`, or null to cancel, as `unit`'s MoveIntent, a copy: from a committed result, or a Crown's Player
+ * ([59]). It empties `moveOutcome`, and sets `repathPending` if it routes differently from the current intent ([34]).
+ */
+export function setMoveIntent(unit: Unit, intent: MoveIntent | null): void {
+  if (!sameRoute(unit.moveIntent, intent)) unit.repathPending = true;
+  unit.moveIntent = structuredClone(intent);
+  unit.moveOutcome = null;
+}
+
+/**
+ * Two intents plan the same Path: both null, or the same target and PathStyle ([34]). `fitRadius` only affects arrival,
+ * and `useMaxSpeed` only the speed cap ([58]).
+ */
+function sameRoute(a: MoveIntent | null, b: MoveIntent | null): boolean {
+  if (!a || !b) return a === b;
+  const [s, t] = [a.style, b.style];
+  return (
+    a.target.i === b.target.i &&
+    a.target.j === b.target.j &&
+    s.fogCost === t.fogCost &&
+    s.dangerCost === t.dangerCost &&
+    s.crowdCost === t.crowdCost
+  );
+}
+
+/**
  * The Pathing phase ([34], ADR 0014): each unit with `repathPending`, in ascending UnitId, has the flag cleared and,
  * with an intent, gets a fresh Path planned on its faction's view of the state at the start of the phase, and its
  * `blockedTicks` reset; without one, its Path is just emptied. No route ends the intent `Unreachable`. A unit whose

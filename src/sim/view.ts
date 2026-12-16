@@ -4,7 +4,7 @@ import type { Doctrine, Faction, TerrainMemory } from './faction';
 import type { Flag } from './flags';
 import { visibleSet } from './fog';
 import { type CellData, OFF_MAP, height, onMap } from './grid';
-import type { SimState, Tick } from './match';
+import type { Outcome, SimState, Tick } from './match';
 import type { KeyedRng } from './rng';
 import type { FlagId, Unit, Units } from './unit';
 import type { UnitTypeRegistry } from './unitType';
@@ -46,6 +46,8 @@ export interface FactionView {
   readonly doctrine: Readonly<Record<string, Doctrine>>;
   /** The faction's own live Flags, in ascending FlagId ([37]). No other faction's Flag is ever in it. */
   readonly flags: readonly FlagView[];
+  /** How the Match ended, or null while it goes on: public, as fog would hide a distant crown's death ([59]). */
+  readonly outcome: Outcome | null;
 }
 
 /**
@@ -101,6 +103,7 @@ export function buildFactionView(registry: UnitTypeRegistry, state: SimState, fa
     tech: structuredClone(faction.tech),
     doctrine: structuredClone(faction.doctrine),
     flags: flagViews(state.units, faction.flags),
+    outcome: structuredClone(state.outcome),
   };
 }
 

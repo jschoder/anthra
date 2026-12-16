@@ -1,6 +1,7 @@
-import { type BehaviourResult, type MoveIntent, fields, plainData, sameShape, validateResult } from './behaviour';
+import { type BehaviourResult, fields, plainData, sameShape, validateResult } from './behaviour';
 import { hitsBlocking, unitsOverlap } from './collision';
 import { type FactionId, type MatchConfig, NEUTRAL, validateConfig } from './config';
+import type { Cell } from './coords';
 import { resolveEffects } from './effects';
 import type { Doctrine, Faction } from './faction';
 import { type FlagAnchor, type FlagKind, type FlagVolume, killFlags, recruit } from './flags';
@@ -10,11 +11,11 @@ import { createHasher } from './hash';
 import { applyInputs } from './inputs';
 import type { Level } from './level';
 import { moveUnits } from './movement';
-import { pathUnits, repathOnTerrainChange } from './path';
+import { pathUnits, repathOnTerrainChange, setMoveIntent } from './path';
 import { RngPhase, keyedRng } from './rng';
 import { rollTraits } from './traits';
 import { type FlagId, type Unit, type Units, createUnits } from './unit';
-import { type UnitTypeRegistry, validateRegistry } from './unitType';
+import { type UnitTypeRegistry, crownsInPlay, validateRegistry } from './unitType';
 import {
   type FactionView,
   type FlagView,
@@ -66,8 +67,17 @@ export interface RemoveFlagInput {
   readonly flagId: FlagId;
 }
 
-/** One change a Player asks for ([23], ADR 0010). */
-export type PlayerInput = DoctrineInput | TechInput | PlaceFlagInput | RemoveFlagInput;
+/**
+ * Provisional format, like the others: sends the faction's living Crown to `target`, an on-map Cell the faction has
+ * explored, on `CROWN_PATH_STYLE` at full speed ([59]).
+ */
+export interface MoveCrownInput {
+  readonly kind: 'moveCrown';
+  readonly target: Cell;
+}
+
+/** One change a Player asks for ([23], ADR 0010, [59]). */
+export type PlayerInput = DoctrineInput | TechInput | PlaceFlagInput | RemoveFlagInput | MoveCrownInput;
 
 /** Each faction's inputs for one Tick, in (arrival or index) order. */
 export type InputsByFaction = ReadonlyMap<FactionId, readonly PlayerInput[]>;
@@ -88,14 +98,26 @@ export interface ObserverView {
   readonly deaths: readonly ObservableUnit[];
   /** Every faction's live Flags, by FactionId, then in ascending FlagId ([37]). */
   readonly flags: readonly FlagView[];
+  /** How the Match ended, or null while it goes on ([59]). */
+  readonly outcome: Outcome | null;
+}
+
+/** How a Match ended ([59]): the last faction with a living crown, or null for a draw, when the last ones died together. */
+export interface Outcome {
+  readonly winner: FactionId | null;
 }
 
 export interface Match {
-  /** Runs one full Tick, applying `inputsByFaction` in its Inputs phase, and returns it. An invalid input throws by default. */
+  /**
+   * Runs one full Tick, applying `inputsByFaction` in its Inputs phase, and returns it. An invalid input throws by
+   * default. Throws once the Match has an `outcome`: it has no Tick after its last ([59]).
+   */
   step(inputsByFaction?: InputsByFaction, onInvalid?: OnInvalidInput): Tick;
   /** Throws unless `factionId` is Neutral (0) or a player faction of the Level. */
   factionView(factionId: FactionId): FactionView;
   observerView(): ObserverView;
+  /** How the Match ended, or null while it goes on ([59]): what every view's `outcome` holds. */
+  outcome(): Outcome | null;
   /** A uint32 hash of the full SimCore state at the current Tick. */
   stateHash(): number;
 }
@@ -113,6 +135,8 @@ export interface SimState {
   deaths: readonly ObservableUnit[];
   /** The highest FlagId ever assigned (0 before the first), so FlagIds are never reused ([23]). */
   lastFlagId: FlagId;
+  /** Set at the end of the Deaths phase that leaves at most one faction with a living crown, with crowns in play ([59]). */
+  outcome: Outcome | null;
 }
 
 export function createMatch(
@@ -128,6 +152,7 @@ export function createMatch(
   const { grid, factions, units } = state;
   return {
     step(inputsByFaction = new Map(), onInvalid = 'throw') {
+      if (state.outcome) throw new Error(`step: the Match ended in Tick ${state.tick}`);
       state.tick++;
       applyInputs(registry, state, inputsByFaction, onInvalid);
       recruit(registry, state);
@@ -153,7 +178,9 @@ export function createMatch(
       units: [...units.byId.values()].map((u) => viewUnit(registry, factions, u)),
       deaths: structuredClone(state.deaths),
       flags: flagViews(units, factions.flatMap((f) => f.flags)),
+      outcome: structuredClone(state.outcome),
     }),
+    outcome: () => structuredClone(state.outcome),
     stateHash() {
       const hasher = createHasher();
       hasher.int(seed);
@@ -171,14 +198,16 @@ export function createMatch(
       hasher.int(units.lastId);
       hasher.plain(state.deaths);
       hasher.int(state.lastFlagId);
+      hasher.plain(state.outcome);
       return hasher.digest();
     },
   };
 }
 
 /**
- * A Match's state at Tick 0: the Level's Grid, its factions' starting state, then its units ([46]), then the load
- * refresh of Terrain memory, which for Neutral starts as the full Grid and for every other faction empty ([26]).
+ * A Match's state at Tick 0: the Level's Grid, its factions' starting state, then its units ([46]) and their crowns
+ * ([59]), then the load refresh of Terrain memory, which for Neutral starts as the full Grid and for every other faction
+ * empty ([26]).
  * Starting Tech must be plain data; starting Doctrine is checked against the registry, as Player inputs are.
  */
 export function loadSimState(registry: UnitTypeRegistry, level: Level, seed: number): SimState {
@@ -198,9 +227,25 @@ export function loadSimState(registry: UnitTypeRegistry, level: Level, seed: num
           : { heights: new Uint8Array(cellCount), explored: new Uint8Array(cellCount) },
     };
   });
-  const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed), deaths: [], lastFlagId: 0 };
+  const state = { seed, tick: 0, grid, factions, units: placeUnits(registry, level, grid, factions, seed), deaths: [], lastFlagId: 0, outcome: null };
+  checkCrowns(registry, level);
   refreshTerrainMemory(registry, state);
   return state;
+}
+
+/** With crowns in play, every player faction places exactly one crown unit, and Neutral none ([59]). */
+function checkCrowns(registry: UnitTypeRegistry, level: Level): void {
+  if (!crownsInPlay(registry)) return;
+  const placed = new Set<FactionId>();
+  level.units.forEach(({ typeId, factionId }, k) => {
+    if (!registry[typeId]!.crown) return;
+    if (factionId === NEUTRAL) throw new Error(`level.units[${k}]: a crown for Neutral`);
+    if (placed.has(factionId)) throw new Error(`level.units[${k}]: faction ${factionId}'s second crown`);
+    placed.add(factionId);
+  });
+  for (let id = 1; id <= level.playerFactions; id++) {
+    if (!placed.has(id)) throw new Error(`level.units: faction ${id} places no crown`);
+  }
 }
 
 /** Each UnitType's `defaultDoctrine()`, or the Level's Doctrine for it, which must be in the type's shape ([46]). */
@@ -243,11 +288,7 @@ function runBehaviours(registry: UnitTypeRegistry, state: SimState): (readonly [
 function commit(registry: UnitTypeRegistry, state: SimState, results: readonly (readonly [Unit, BehaviourResult])[]): void {
   for (const [unit, result] of results) {
     if (result.state !== undefined) unit.state = structuredClone(result.state);
-    if (result.moveIntent !== undefined) {
-      if (!sameRoute(unit.moveIntent, result.moveIntent)) unit.repathPending = true;
-      unit.moveIntent = structuredClone(result.moveIntent);
-      unit.moveOutcome = null;
-    }
+    if (result.moveIntent !== undefined) setMoveIntent(unit, result.moveIntent);
     const assignment = unit.flagAssignment;
     if (result.completeFlag && assignment !== null) killFlags(state, (flag) => flag.id === assignment);
     if (result.leaveFlag) unit.flagAssignment = null;
@@ -263,30 +304,20 @@ function commit(registry: UnitTypeRegistry, state: SimState, results: readonly (
 
 /**
  * Deaths ([18], [20], [22], [30]): every unit at health 0 is removed, and kept as its Observable fields for the views'
- * `deaths`; the Flags anchored to it die, releasing their units. Until now it moved and blocked like any other.
+ * `deaths`; the Flags anchored to it die, releasing their units. Until now it moved and blocked like any other. A dead
+ * crown's faction has fallen: all its Flags die too, and its units stay its own. Then, with crowns in play, once at
+ * most one faction has a living crown, the Match has its `outcome` ([59]).
  */
 function removeDead(registry: UnitTypeRegistry, state: SimState): void {
   const dead = [...state.units.byId.values()].filter((u) => u.health === 0);
   state.deaths = dead.map((u) => observable(viewUnit(registry, state.factions, u)));
   const ids = new Set(dead.map((u) => u.id));
-  killFlags(state, (flag) => typeof flag.anchor === 'number' && ids.has(flag.anchor));
+  const fallenFactions = new Set(dead.filter((u) => registry[u.typeId]!.crown).map((u) => u.factionId));
+  killFlags(state, (flag) => fallenFactions.has(flag.factionId) || (typeof flag.anchor === 'number' && ids.has(flag.anchor)));
   for (const unit of dead) state.units.remove(unit.id);
-}
-
-/**
- * Two intents plan the same Path: both null, or the same target and PathStyle ([34]). `fitRadius` only affects arrival,
- * and `useMaxSpeed` only the speed cap ([58]).
- */
-function sameRoute(a: MoveIntent | null, b: MoveIntent | null): boolean {
-  if (!a || !b) return a === b;
-  const [s, t] = [a.style, b.style];
-  return (
-    a.target.i === b.target.i &&
-    a.target.j === b.target.j &&
-    s.fogCost === t.fogCost &&
-    s.dangerCost === t.dangerCost &&
-    s.crowdCost === t.crowdCost
-  );
+  if (!crownsInPlay(registry)) return;
+  const crowned = new Set([...state.units.byId.values()].filter((u) => registry[u.typeId]!.crown).map((u) => u.factionId));
+  if (crowned.size <= 1) state.outcome = { winner: [...crowned][0] ?? null };
 }
 
 /**

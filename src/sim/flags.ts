@@ -77,10 +77,10 @@ export function flagQuota(volume: FlagVolume, armySize: number): number {
 /**
  * The Recruitment phase ([22]): each Flag under its Quota, in faction then FlagId order, asks its faction's units one at
  * a time through `considerFlag` until one accepts, and assigns it. Unassigned units come first, then those of other
- * Flags, each by distance to the anchor, then UnitId; the anchor unit is never asked. A Flag recruits at most one unit
- * per Tick, and later Flags see earlier recruits. Each `considerFlag` gets its faction's view as built at the faction's
- * first ask, so it doesn't show that faction's earlier recruits of this phase, and draws keyed by (seed, Tick, unit,
- * FlagId).
+ * Flags, each by distance to the anchor, then UnitId; the anchor unit and a crown ([59]) are never asked. A Flag
+ * recruits at most one unit per Tick, and later Flags see earlier recruits. Each `considerFlag` gets its faction's view
+ * as built at the faction's first ask, so it doesn't show that faction's earlier recruits of this phase, and draws
+ * keyed by (seed, Tick, unit, FlagId).
  */
 export function recruit(registry: UnitTypeRegistry, state: SimState): void {
   for (const faction of state.factions) {
@@ -90,7 +90,7 @@ export function recruit(registry: UnitTypeRegistry, state: SimState): void {
       if (own.filter((u) => u.flagAssignment === flag.id).length >= flagQuota(flag.volume, own.length)) continue;
       const anchor = typeof flag.anchor === 'number' ? state.units.byId.get(flag.anchor)!.position : centerOf(flag.anchor);
       const candidates = own
-        .filter((u) => u.id !== flag.anchor && u.flagAssignment !== flag.id)
+        .filter((u) => u.id !== flag.anchor && u.flagAssignment !== flag.id && !registry[u.typeId]!.crown)
         .map((unit) => ({ unit, elsewhere: unit.flagAssignment === null ? 0 : 1, distance: distance2(unit.position, anchor) }))
         .sort((a, b) => a.elsewhere - b.elsewhere || a.distance - b.distance || a.unit.id - b.unit.id);
       for (const { unit } of candidates) {

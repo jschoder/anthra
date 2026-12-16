@@ -75,6 +75,13 @@ describe('UnitType registry asserts at load', () => {
     expect(load({ ...fixtureRegistry, T: fixtureType('U') })).toThrow(/unitTypes\.T\.id/);
   });
 
+  test('a UnitType is a crown with crown: true, and crown is otherwise absent', () => {
+    expect(withType({ crown: true })).not.toThrow();
+    for (const crown of [false, 1, 'true', null]) {
+      expect(withType({ crown: crown as true })).toThrow(/^unitTypes\.T\.crown: expected true or absent, got /);
+    }
+  });
+
   describe('T42.2 registry load throws for a bad traitRanges', () => {
     const { courage: _, ...missing } = FULL_TRAIT_RANGES;
     const cases: [string, unknown, RegExp][] = [
