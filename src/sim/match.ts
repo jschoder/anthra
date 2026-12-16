@@ -273,7 +273,10 @@ function removeDead(registry: UnitTypeRegistry, state: SimState): void {
   for (const unit of dead) state.units.remove(unit.id);
 }
 
-/** Two intents plan the same Path: both null, or the same target and PathStyle ([34]). `fitRadius` only affects arrival. */
+/**
+ * Two intents plan the same Path: both null, or the same target and PathStyle ([34]). `fitRadius` only affects arrival,
+ * and `useMaxSpeed` only the speed cap ([58]).
+ */
 function sameRoute(a: MoveIntent | null, b: MoveIntent | null): boolean {
   if (!a || !b) return a === b;
   const [s, t] = [a.style, b.style];

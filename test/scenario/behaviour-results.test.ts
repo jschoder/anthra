@@ -82,6 +82,8 @@ describe('BehaviourResult validation', () => {
     ['omitted fields given as undefined', { state: undefined, moveIntent: undefined, effects: undefined }],
     ['a cancelled moveIntent', { moveIntent: null }],
     ['an intent with no fitRadius', { moveIntent: { target: { i: 0, j: 0 }, style } }],
+    ['an intent with useMaxSpeed false', { moveIntent: { target: { i: 0, j: 0 }, style, useMaxSpeed: false } }],
+    ['an intent with useMaxSpeed true', { moveIntent: { target: { i: 0, j: 0 }, style, useMaxSpeed: true } }],
     ['no effects', { effects: [] }],
     ['state fields holding nested plain data', { state: { count: [-1, [2, { a: null, b: true }], { x: 3, z: 4 }], tag: '' } }],
   ])('%s passes', (_, result) => {
@@ -144,6 +146,15 @@ describe('BehaviourResult validation', () => {
   ])('a result with %s throws, naming the field', (_, result, message) => {
     const match = matchReturning(result);
     expect(() => match.step()).toThrow(message);
+  });
+
+  test.each<[string, unknown]>([
+    ['1', 1],
+    ['"false"', 'false'],
+    ['null', null],
+  ])('T58.1 a moveIntent whose useMaxSpeed is %s is a malformed result and throws', (shown, useMaxSpeed) => {
+    const match = matchReturning({ moveIntent: { target: { i: 0, j: 0 }, style, useMaxSpeed } });
+    expect(() => match.step()).toThrow(new RegExp(`^unit 1's result\\.moveIntent\\.useMaxSpeed: expected a boolean, got ${shown}$`));
   });
 
   test.each<[string, unknown, RegExp]>([

@@ -23,11 +23,15 @@ export interface PathStyle {
   readonly crowdCost: number;
 }
 
-/** Where a unit wants to go ([19], [21]). With `fitRadius`, arriving also needs that circle clear of Blocking cells. */
+/**
+ * Where a unit wants to go ([19], [21]). With `fitRadius`, arriving also needs that circle clear of Blocking cells.
+ * With `useMaxSpeed: false` the unit moves at most `ROAM_SPEED` ([58]); absent means `true`.
+ */
 export interface MoveIntent {
   readonly target: Cell;
   readonly style: PathStyle;
   readonly fitRadius?: number;
+  readonly useMaxSpeed?: boolean;
 }
 
 /** Damage or heal another unit (or itself) by `amount ≥ 1` ([49]). Only damage is hostile. */
@@ -104,13 +108,14 @@ export function validateResult(result: unknown, context: ResultContext, path = '
 }
 
 function moveIntent(value: unknown, path: string): void {
-  const intent = fields(value, path, ['target', 'style', 'fitRadius']);
+  const intent = fields(value, path, ['target', 'style', 'fitRadius', 'useMaxSpeed']);
   checkedCell(intent.target, `${path}.target`);
   const style = fields(intent.style, `${path}.style`, ['fogCost', 'dangerCost', 'crowdCost']);
   atLeast(style.fogCost, `${path}.style.fogCost`, 1);
   atLeast(style.dangerCost, `${path}.style.dangerCost`, 0);
   atLeast(style.crowdCost, `${path}.style.crowdCost`, 0);
   if (intent.fitRadius !== undefined) intIn(intent.fitRadius, `${path}.fitRadius`, 1, MAX_RADIUS);
+  if (intent.useMaxSpeed !== undefined && typeof intent.useMaxSpeed !== 'boolean') fail(`${path}.useMaxSpeed`, 'a boolean', intent.useMaxSpeed);
 }
 
 function effect(value: unknown, path: string, context: ResultContext): void {

@@ -61,6 +61,11 @@ describe('re-path triggers', () => {
     expect(pushAgainstBlocker({ ...base, fitRadius: 100 })).toMatchObject([2, { blockedTicks: 3 }]);
   });
 
+  test('T58.3 changing only useMaxSpeed on a held intent doesn’t re-path', () => {
+    const roam = { ...base, useMaxSpeed: false };
+    expect(pushAgainstBlocker(roam)).toMatchObject([2, { blockedTicks: 3, moveIntent: roam }]);
+  });
+
   test.each([
     ['the target', intentTo(7, 0)],
     ['fogCost', intentTo(6, 0, { ...plain, fogCost: 999 })],

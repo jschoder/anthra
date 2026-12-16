@@ -15,6 +15,9 @@ import type { UnitType, UnitTypeRegistry } from './unitType';
 /** The global cap on any unit's step, in sub-units per Tick (ADR 0008). */
 export const MAX_STEP = 150;
 
+/** The speed cap of an intent with `useMaxSpeed: false`, in sub-units per Tick, the same for every type ([58]). */
+export const ROAM_SPEED = 25;
+
 /** How far an anticipation probe looks along Heading, in sub-units; at most MAX_STEP (ADR 0008). */
 export const PROBE_STEP = MAX_STEP;
 
@@ -97,7 +100,8 @@ function moveUnit(type: UnitType, unit: Unit, faction: Faction, grid: Grid, inde
     const delta = dx === 0 && dz === 0 ? 0 : turnDelta(unit.heading, bearing(dx, dz));
     const rate = turnRate(weight);
     unit.heading = (unit.heading + Math.max(-rate, Math.min(rate, delta))) & (HEADING_STEPS - 1);
-    const cap = Math.min(maxSpeed(type, unit, faction), MAX_STEP);
+    // A roam (`useMaxSpeed: false`) is capped at ROAM_SPEED too ([58]); MAX_STEP still bounds every step (ADR 0008).
+    const cap = Math.min(maxSpeed(type, unit, faction), MAX_STEP, unit.moveIntent.useMaxSpeed === false ? ROAM_SPEED : MAX_STEP);
     desired = Math.min(brakingLimit(dx * dx + dz * dz, decel(weight), cap), turnLimit(Math.abs(delta), cap, stopTurnAngle(weight)));
     desired = obstacleLimit(unit, desired, decel(weight), blocked);
   }

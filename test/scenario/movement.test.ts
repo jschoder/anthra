@@ -3,7 +3,7 @@ import { QUARTER_TURN, displacement, turnDelta } from '../../src/sim/angle';
 import type { BehaviourResult, MoveIntent } from '../../src/sim/behaviour';
 import { cell, cellOf } from '../../src/sim/coords';
 import { createMatch } from '../../src/sim/match';
-import { MAX_STEP, decel, turnRate } from '../../src/sim/movement';
+import { MAX_STEP, ROAM_SPEED, decel, turnRate } from '../../src/sim/movement';
 import { BLOCKED_REPATH_TICKS } from '../../src/sim/path';
 import { MoveOutcome } from '../../src/sim/unit';
 import type { UnitType } from '../../src/sim/unitType';
@@ -165,6 +165,46 @@ describe('speed limits', () => {
       }
       expect(Math.max(...speeds)).toBe(MAX_STEP);
     }
+  });
+
+  describe('roam speed', () => {
+    /** The top speed of a weight-20 unit of `maxSpeed` on its way 11 cells along X, to arrival, with `useMaxSpeed` if given. */
+    const topSpeed = (maxSpeed: number, useMaxSpeed?: boolean) => {
+      const intent = useMaxSpeed === undefined ? intentTo(11, 0) : { ...intentTo(11, 0), useMaxSpeed };
+      const match = alone(scripted({ 1: { moveIntent: intent } }, { weight: 20, maxSpeed: () => maxSpeed }), 500, 500);
+      const limit = arrivalBudget(20, Math.min(ROAM_SPEED, maxSpeed), 11000);
+      let top = 0;
+      for (let t = 0; t < limit && firstUnit(match).moveOutcome === null; t++) {
+        match.step();
+        top = Math.max(top, firstUnit(match).speed);
+      }
+      expect(firstUnit(match).moveOutcome).toBe(MoveOutcome.Arrived);
+      return top;
+    };
+    // A MaxSpeed below ROAM_SPEED.
+    const slow = Math.floor(ROAM_SPEED / 2);
+
+    test('T58.2 with useMaxSpeed false, a unit never exceeds min(ROAM_SPEED, MaxSpeed, MAX_STEP), also for a type whose MaxSpeed is below ROAM_SPEED', () => {
+      expect(slow).toBeGreaterThan(0);
+      expect(topSpeed(MAX_STEP, false)).toBe(Math.min(ROAM_SPEED, MAX_STEP));
+      expect(topSpeed(slow, false)).toBe(slow);
+    });
+
+    test.each([['without useMaxSpeed', undefined], ['with useMaxSpeed true', true]])('T58.2 %s, the cap stays min(MaxSpeed, MAX_STEP)', (_, useMaxSpeed) => {
+      expect(topSpeed(MAX_STEP, useMaxSpeed)).toBe(MAX_STEP);
+      expect(topSpeed(slow, useMaxSpeed)).toBe(slow);
+    });
+
+    test('T58.3 changing only useMaxSpeed on a held intent applies the new cap from that Tick', () => {
+      const roam = { ...intentTo(11, 0), useMaxSpeed: false };
+      const match = alone(scripted({ 1: { moveIntent: intentTo(11, 0) }, 20: { moveIntent: roam } }, { weight: 20 }), 500, 500);
+      for (let t = 1; t < 20; t++) match.step();
+      const before = firstUnit(match);
+      expect(before.speed).toBeGreaterThan(ROAM_SPEED + decel(20));
+      match.step();
+      // It brakes at its own decel, as for any drop in the speed it wants.
+      expect(firstUnit(match)).toMatchObject({ moveIntent: roam, speed: before.speed - decel(20) });
+    });
   });
 
   test('an immobile unit (maxSpeed 0) turns toward its target but never moves', () => {
