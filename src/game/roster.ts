@@ -13,13 +13,14 @@ import { forcedMorph } from './tech';
 import { UnitTypeId } from './unitTypeId';
 
 // Provisional game content, until Map tickets 51–54: the starter roster's Behaviours and numbers ([22], [34], [35],
-// [42], [44], [56], [58]). Before its Flag, every player unit heads for the nearest visible enemy within CHASE_RANGE,
-// even away from its Flag ([56]); with none, it serves its Flag ([44]). With no enemy in range and serving no Flag,
-// every unit of every type and faction, Neutral included, Roams around itself ([58]); a player Pyramid also makes Cubes
-// meanwhile, and takes only Guard Flags. Every Behaviour gives up its Flag when hurt, takes Flags by sociability, and
-// deserts to Neutral when neglected. Every player unit hits the nearest enemy in reach and slowly heals itself. A Tech
-// decision turns every Cube into a D20. Pyramids, which serve no Flag of their own, are fully loyal. No type makes way
-// ([50]).
+// [42], [44], [56], [58], [59]). The Crown is the one unit its Player moves ([59]): it only strikes and heals, and never
+// chases, roams, serves a Flag, deserts or morphs. Before its Flag, every other player unit heads for the nearest
+// visible enemy within CHASE_RANGE, even away from its Flag ([56]); with none, it serves its Flag ([44]). With no enemy
+// in range and serving no Flag, every unit but the Crown, Neutral included, Roams around itself ([58]); a player Pyramid
+// also makes Cubes meanwhile, and takes no Flag, so that it keeps making them. Every Behaviour but the Crown's gives up
+// its Flag when hurt, takes Flags by sociability, and deserts to Neutral when neglected. Every player unit hits the
+// nearest enemy in reach and slowly heals itself. A Tech decision turns every Cube into a D20. Pyramids, which serve no
+// Flag, are fully loyal. No type makes way ([50]).
 
 /** Sub-units: the collision radius of each type. */
 const RADIUS: Readonly<Record<UnitTypeId, number>> = {
@@ -27,6 +28,7 @@ const RADIUS: Readonly<Record<UnitTypeId, number>> = {
   [UnitTypeId.Cube]: 300,
   [UnitTypeId.Pyramid]: 400,
   [UnitTypeId.D20]: 350,
+  [UnitTypeId.Crown]: 400,
 };
 
 /** A player unit serving no Flag for this many Ticks deserts at loyalty 0, at loyalty 500 after twice as many. */
@@ -42,7 +44,7 @@ const WAIT_RANGE = 1500;
 /** The gap, in sub-units, between a Pyramid and the unit it makes. */
 const SPAWN_GAP = 50;
 /** A hurt player unit heals itself by 1 on every Tick that is a multiple of this. */
-const REGEN_TICKS = 10;
+export const REGEN_TICKS = 10;
 
 /** A type's Effects while it roams around itself, with no enemy in range and no Flag ([58]). */
 type Produce = (unit: Readonly<ViewUnit>, view: BehaviourView) => Pick<BehaviourResult, 'effects'>;
@@ -59,6 +61,7 @@ export const STRIKE: Readonly<Record<UnitTypeId, Strike>> = {
   [UnitTypeId.Cube]: { damage: 3, reach: 2000 },
   [UnitTypeId.Pyramid]: { damage: 4, reach: 2500 },
   [UnitTypeId.D20]: { damage: 5, reach: 2500 },
+  [UnitTypeId.Crown]: { damage: 1, reach: 1500 },
 };
 
 interface Options {
@@ -97,10 +100,7 @@ function gameBehaviour(preset: PathStyle, { strike, takes, produce }: Options): 
         const neglect = unit.flagAssignment === null ? (unit.state.neglect as number) + 1 : 0;
         state = { ...state, neglect };
         if (deserts(unit, neglect)) result.convertToNeutral = true;
-        const effects: Effect[] = [];
-        const foe = nearestFoe(unit, view, strike.reach);
-        if (foe) effects.push({ kind: 'damage', target: foe.id, amount: strike.damage });
-        if (unit.health < unit.maxHealth && view.tick % REGEN_TICKS === 0) effects.push({ kind: 'heal', target: unit.id, amount: 1 });
+        const effects = strikeAndHeal(unit, view, strike);
         if (effects.length > 0) result.effects = [...(result.effects ?? []), ...effects];
       }
       if (Object.entries(state).some(([name, value]) => unit.state[name] !== value)) result.state = state;
@@ -113,6 +113,27 @@ function gameBehaviour(preset: PathStyle, { strike, takes, produce }: Options): 
       return flag.assigned * CROWD_STEP <= unit.traits.sociability + (anchor?.traits.charisma ?? 0);
     },
   };
+}
+
+/** The Crown's Behaviour ([59]): it strikes and heals like every player unit, and nothing else. Its Player moves it. */
+const crownBehaviour: Behaviour = {
+  update(unit, view) {
+    const effects = strikeAndHeal(unit, view, STRIKE[UnitTypeId.Crown]);
+    return effects.length > 0 ? { effects } : {};
+  },
+  considerFlag: () => false,
+};
+
+/**
+ * A player unit's own Effects: it hits the nearest visible enemy in reach, and heals itself by 1 every REGEN_TICKS
+ * while hurt ([56]).
+ */
+function strikeAndHeal(unit: Readonly<ViewUnit>, view: BehaviourView, strike: Strike): Effect[] {
+  const effects: Effect[] = [];
+  const foe = nearestFoe(unit, view, strike.reach);
+  if (foe) effects.push({ kind: 'damage', target: foe.id, amount: strike.damage });
+  if (unit.health < unit.maxHealth && view.tick % REGEN_TICKS === 0) effects.push({ kind: 'heal', target: unit.id, amount: 1 });
+  return effects;
 }
 
 /**
@@ -230,11 +251,22 @@ export const gameUnitTypes: UnitTypeRegistry = {
   [UnitTypeId.Pyramid]: gameType(
     UnitTypeId.Pyramid,
     { weight: 60, maxSpeed: 40, sight: 4, maxHealth: 200, traits: { courage: [100, 500], sociability: [500, 1000], loyalty: [1000, 1000], charisma: [500, 1000] } },
-    gameBehaviour({ fogCost: 3000, dangerCost: 500, crowdCost: 300 }, { strike: STRIKE[UnitTypeId.Pyramid], takes: [FlagKind.Guard], produce }),
+    gameBehaviour({ fogCost: 3000, dangerCost: 500, crowdCost: 300 }, { strike: STRIKE[UnitTypeId.Pyramid], takes: [], produce }),
   ),
   [UnitTypeId.D20]: gameType(
     UnitTypeId.D20,
     { weight: 40, maxSpeed: 70, sight: 6, maxHealth: 240, traits: { courage: [600, 1000], sociability: [300, 800], loyalty: [500, 1000], charisma: [400, 900] } },
     gameBehaviour({ fogCost: 1200, dangerCost: 50, crowdCost: 200 }, { strike: STRIKE[UnitTypeId.D20], takes: FIGHTER_FLAGS }),
   ),
+  // Its traits stay mid: only its charisma is read, by recruits to a Guard Flag on it. Nothing of it reads Doctrine.
+  [UnitTypeId.Crown]: {
+    ...gameType(
+      UnitTypeId.Crown,
+      { weight: 25, maxSpeed: 30, sight: 5, maxHealth: 300, traits: { courage: [500, 500], sociability: [500, 500], loyalty: [500, 500], charisma: [500, 500] } },
+      crownBehaviour,
+    ),
+    initialState: () => ({}),
+    defaultDoctrine: () => ({}),
+    crown: true,
+  },
 };

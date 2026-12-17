@@ -6,9 +6,12 @@ import { type ObserverView, TICK_MS } from '../../src/sim/match';
 import type { FactionView } from '../../src/sim/view';
 import { human, levelJson } from '../fixtures/world';
 
-/** A sim Worker, and what it has posted. `viewCount(n)` resolves once it has posted `n` views. */
+/**
+ * A sim Worker, and what it has posted. `viewCount(n)` resolves once it has posted `n` views. It hosts the fixture
+ * UnitTypes: under the game's, which have a crown type, these crownless Levels fail to load or end at Tick 1 ([59]).
+ */
 function simWorker<View extends ViewMessage['view']>() {
-  const worker = new Worker(new URL('../../src/browser/simWorker.ts', import.meta.url), { type: 'module' });
+  const worker = new Worker(new URL('../fixtures/simWorker.ts', import.meta.url), { type: 'module' });
   const views: View[] = [];
   const errors: string[] = [];
   worker.onerror = (e) => errors.push(e.message);

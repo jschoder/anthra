@@ -13,16 +13,18 @@ import { UnitTypeId } from './unitTypeId';
 const DECISION_TICKS = 10;
 /** The Tick from which Skirmish researches `ascension`, which turns its Cubes into D20s. */
 export const ASCENSION_TICK = 900;
+/** The types Skirmish guards. */
+const GUARDED: readonly string[] = [UnitTypeId.Pyramid, UnitTypeId.Crown];
 
 /**
  * Provisional game content, for the demo Match: a scripted AI Player. On every DECISION_TICKS-th Tick it
  * - researches `ascension` once ASCENSION_TICK has passed;
- * - guards each of its Pyramids with a Low Guard Flag;
+ * - guards each of its Pyramids and its Crown with a Low Guard Flag;
  * - keeps a High Attack Flag on the visible enemy nearest its units, moving it once that enemy is out of the Flag's
  *   roam range;
  * - keeps a Mid Explore Flag on the frontier Cell nearest the map centre: a Cell it knows to be walkable, next to
  *   one it hasn't explored; the first such in (i, j) order on a tie.
- * It draws no randomness.
+ * It never moves its Crown, which stays where the Level placed it ([59]). It draws no randomness.
  */
 export const skirmish: AiPlayerFactory = () => ({
   act(view) {
@@ -38,7 +40,7 @@ function research(view: FactionView): PlayerInput[] {
 
 function guard(view: FactionView): PlayerInput[] {
   return view.ownUnits
-    .filter((u) => u.typeId === UnitTypeId.Pyramid && !view.flags.some((f) => f.anchor === u.id))
+    .filter((u) => GUARDED.includes(u.typeId) && !view.flags.some((f) => f.anchor === u.id))
     .map((u) => ({ kind: 'placeFlag', flagKind: FlagKind.Guard, volume: FlagVolume.Low, anchor: u.id }));
 }
 

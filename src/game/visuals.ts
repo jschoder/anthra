@@ -57,4 +57,6 @@ export const gameVisuals: UnitTypeVisualRegistry = {
   [UnitTypeId.Cube]: visual(UnitTypeId.Cube, Motion.Hop, cubeMesh),
   [UnitTypeId.Pyramid]: visual(UnitTypeId.Pyramid, Motion.Hop, pyramidMesh),
   [UnitTypeId.D20]: visual(UnitTypeId.D20, Motion.Hop, d20Mesh),
+  // A placeholder, until ticket 34 brings the crown's own mesh and Float.
+  [UnitTypeId.Crown]: visual(UnitTypeId.Crown, Motion.Hop, ballMesh),
 };

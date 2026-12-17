@@ -7,6 +7,7 @@ import { UnitTypeId } from '../../src/game/unitTypeId';
 import { loadMatchConfig } from '../../src/harness/config';
 import { runMatch } from '../../src/harness/run';
 import { NEUTRAL } from '../../src/sim/config';
+import { FlagKind, FlagVolume } from '../../src/sim/flags';
 import type { ObserverView } from '../../src/sim/match';
 
 const CONFIG_PATH = resolve(import.meta.dirname, '../../levels/demo.match.json');
@@ -50,6 +51,21 @@ describe('the demo Match', () => {
       expect(u.id, `unit ${u.id} is from the Level`).toBeLessThanOrEqual(starts.length);
       expect(u.position, `unit ${u.id}`).not.toEqual(starts[u.id - 1]);
     }
+  }, LONG);
+
+  test('Skirmish guards its crown with a Low Guard Flag, never sends a moveCrown, and the crown stays where it starts', async () => {
+    let last: ObserverView | undefined;
+    const { replay } = await playDemo(300, (view) => (last = view));
+    const placed = (replay.level as { units: { typeId: string; factionId: number; position: { x: number; z: number } }[] }).units;
+    // Level unit k is UnitId k + 1.
+    const crowns = placed.flatMap((u, k) => (u.typeId === UnitTypeId.Crown ? [{ ...u, id: k + 1 }] : []));
+    expect(crowns.map((c) => c.factionId)).toEqual([1, 2]);
+    for (const { id, factionId, position } of crowns) {
+      const guard = { kind: 'placeFlag', flagKind: FlagKind.Guard, volume: FlagVolume.Low, anchor: id };
+      expect(replay.inputs.filter((i) => i.factionId === factionId).map((i) => i.input)).toContainEqual(guard);
+      expect(last!.units.find((u) => u.id === id)?.position).toEqual(position);
+    }
+    expect(replay.inputs.filter((i) => i.input.kind === 'moveCrown')).toEqual([]);
   }, LONG);
 
   test('is watchable: both AIs place Flags, units die, Pyramids spawn, and ascension morphs Cubes into D20s', async () => {

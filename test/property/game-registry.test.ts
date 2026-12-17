@@ -2,7 +2,7 @@ import { fc, test } from '@fast-check/vitest';
 import { afterAll, describe, expect } from 'vitest';
 import { DOCTRINE_PARAMS, type Decision, type DoctrineParam } from '../../src/game/doctrine';
 import { gameRegistries } from '../../src/game/registries';
-import { CHASE_RANGE, STRIKE } from '../../src/game/roster';
+import { CHASE_RANGE, REGEN_TICKS, STRIKE } from '../../src/game/roster';
 import { ROAM_PAUSE } from '../../src/game/serveFlag';
 import { forcedMorph } from '../../src/game/tech';
 import { UnitTypeId } from '../../src/game/unitTypeId';
@@ -20,6 +20,8 @@ import { behaviourInputs, world } from '../fixtures/world';
 
 const registry = gameRegistries.unitTypes;
 const gameTypes = Object.keys(registry);
+/** The game registry without its Crown: a fixed world for another type's Behaviour then needs no crowns ([59]). */
+const { [UnitTypeId.Crown]: _crown, ...uncrowned } = registry;
 
 /** Two different values on the 0..TRAIT_MAX scale, the lower first. */
 const lowHigh = fc
@@ -124,7 +126,7 @@ const DRAW_TICKS = 200 * ROAM_PAUSE;
  * open 11×11 Grid, at `speed`, holding `held`, and with `anchor` serving an Attack Flag there.
  */
 function intentsOver(typeId: string, factionId: number, anchor: Cell | undefined, held: MoveIntent | null, speed: number): MoveIntent[] {
-  const state = world(registry, Array(11).fill('.'.repeat(11)), 1, [{ typeId, factionId, position: centerOf(cell(5, 5)) }]);
+  const state = world(uncrowned, Array(11).fill('.'.repeat(11)), 1, [{ typeId, factionId, position: centerOf(cell(5, 5)) }]);
   const unit = state.units.byId.get(1)! as { -readonly [K in keyof Unit]: Unit[K] };
   Object.assign(unit, { moveIntent: held, speed });
   if (anchor) {
@@ -132,8 +134,8 @@ function intentsOver(typeId: string, factionId: number, anchor: Cell | undefined
     unit.flagAssignment = state.lastFlagId;
   }
   return Array.from({ length: DRAW_TICKS }, (_, t) => {
-    const { unit: seen, view } = behaviourInputs(registry, state, 1, t + 1);
-    return registry[typeId]!.behavior.update(seen, view).moveIntent;
+    const { unit: seen, view } = behaviourInputs(uncrowned, state, 1, t + 1);
+    return uncrowned[typeId]!.behavior.update(seen, view).moveIntent;
   }).filter((intent): intent is MoveIntent => intent !== undefined && intent !== null);
 }
 
@@ -142,10 +144,14 @@ let withIntent = 0;
 afterAll(() => expect(withIntent, 'T34.22 never saw a MoveIntent').toBeGreaterThan(0));
 
 describe.each(gameTypes)('game UnitType %s', (typeId) => {
-  /** Scenes T56.1 and T56.2 checked, by case: guards against vacuous properties. */
+  const crown = registry[typeId]!.crown === true;
+  /** The Crown never chases, roams or serves a Flag ([59]): the tests of those leave it out. */
+  const unlessCrown = crown ? test.skip : test;
+  /** Scenes T56.1 and T56.2 checked, by case: guards against vacuous properties. A crown never chases and is never Neutral. */
   const checked = { assigned: 0, unassigned: 0, neutralSubject: 0, neutralSeen: 0, struck: 0 };
+  const cases = crown ? (['neutralSeen', 'struck'] as const) : (Object.keys(checked) as (keyof typeof checked)[]);
   afterAll(() => {
-    for (const [name, n] of Object.entries(checked)) expect(n, `T56 saw no scene with case ${name}`).toBeGreaterThan(0);
+    for (const name of cases) expect(checked[name], `T56 saw no scene with case ${name}`).toBeGreaterThan(0);
   });
 
   describe.each(Object.entries(TRAIT_PUSHES))('T42.7 raising %s', (trait, pushes) => {
@@ -207,7 +213,7 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
     },
   );
 
-  test.prop([sceneOf(registry, typeId)])(
+  unlessCrown.prop([sceneOf(registry, typeId)])(
     'T56.1 a player unit not due to morph or leaving its Flag, with a foe in sight within CHASE_RANGE, heads for the nearest one or holds that intent, and keeps its Flag',
     (scene) => {
       const state = stateOf(registry, scene);
@@ -235,10 +241,11 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
   /** Intents T58.4 checked, by case: guards against vacuous properties. */
   const roamed = { roam: 0, other: 0 };
   afterAll(() => {
+    if (crown) return;
     for (const [name, n] of Object.entries(roamed)) expect(n, `T58.4 saw no ${name} intent`).toBeGreaterThan(0);
   });
 
-  test.prop([sceneOf(registry, typeId)])(
+  unlessCrown.prop([sceneOf(registry, typeId)])(
     'T58.4 with nothing else to do, a unit roams slowly to a Cell near its centre that it may stand on; no other intent is slow',
     (scene) => {
       const state = stateOf(registry, scene);
@@ -275,7 +282,7 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
     const distance = (c: Cell) => Math.hypot(c.i - centre.i, c.j - centre.j);
     const mean = (cells: readonly Cell[]) => cells.reduce((sum, c) => sum + distance(c), 0) / cells.length;
 
-    test('T58.5 its roam targets lie closer to the centre, on average, than the Cells it may pick', () => {
+    unlessCrown('T58.5 its roam targets lie closer to the centre, on average, than the Cells it may pick', () => {
       const candidates = Array.from({ length: 121 }, (_, k) => cell(Math.floor(k / 11), k % 11)).filter((c) => near(c, centre) && !(c.i === 5 && c.j === 5));
       // The expected distance of the closer of two picks: below the plain mean, by a margin a single pick won't reach.
       const closerOfTwo = candidates.reduce((sum, a) => sum + candidates.reduce((s, b) => s + Math.min(distance(a), distance(b)), 0), 0) / candidates.length ** 2;
@@ -284,7 +291,7 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
       expect(mean(targets)).toBeLessThan((mean(candidates) + closerOfTwo) / 2);
     });
 
-    test('T58.6 at speed 0 it starts a new roam on about 1 Tick in ROAM_PAUSE, holding one or not; moving on one, it keeps it', () => {
+    unlessCrown('T58.6 at speed 0 it starts a new roam on about 1 Tick in ROAM_PAUSE, holding one or not; moving on one, it keeps it', () => {
       const fresh = roamsOver(null, 0);
       // Serving a Flag, a roam to the anchor's own Cell: still a roam, not the approach.
       const held = { ...fresh[0]!, target: anchor ?? fresh[0]!.target };
@@ -298,14 +305,14 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
     });
   });
 
-  test('T44.4 holding its approach at speed 0, a unit serving a Flag keeps it on every Tick: it is not a roam', () => {
+  unlessCrown('T44.4 holding its approach at speed 0, a unit serving a Flag keeps it on every Tick: it is not a roam', () => {
     const anchor = cell(10, 10);
     const [approach] = intentsOver(typeId, 1, anchor, null, 0);
     expect(approach).toEqual({ target: anchor, style: approach!.style });
     expect(intentsOver(typeId, 1, anchor, approach!, 0)).toEqual([]);
   });
 
-  test('T56.1 a foe at CHASE_RANGE is engaged, one just beyond it is not', () => {
+  unlessCrown('T56.1 a foe at CHASE_RANGE is engaged, one just beyond it is not', () => {
     /** The subject's target, at (0, 0) of a corridor, with a faction-2 Cube `gap` cells down it, seen by a Ball beside it. */
     const targetWith = (gap: number) => {
       const units = [
@@ -313,8 +320,8 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
         { typeId: UnitTypeId.Ball, factionId: 1, position: centerOf(cell(0, gap - 1)) },
         { typeId: UnitTypeId.Cube, factionId: 2, position: centerOf(cell(0, gap)) },
       ];
-      const { unit, view } = behaviourInputs(registry, world(registry, ['.'.repeat(gap + 1)], 2, units), 1);
-      return registry[typeId]!.behavior.update(unit, view).moveIntent?.target;
+      const { unit, view } = behaviourInputs(uncrowned, world(uncrowned, ['.'.repeat(gap + 1)], 2, units), 1);
+      return uncrowned[typeId]!.behavior.update(unit, view).moveIntent?.target;
     };
     const range = CHASE_RANGE / SUB_UNITS;
     expect(targetWith(range)).toEqual(cell(0, range));
@@ -355,6 +362,34 @@ describe.each(gameTypes)('game UnitType %s', (typeId) => {
     const demanded = forcedMorph(typeId, view.tech);
     if (demanded !== undefined) expect(registry[typeId]!.behavior.update(unit, view).morph).toBe(demanded);
   });
+});
+
+describe.each(gameTypes.filter((typeId) => registry[typeId]!.crown))('game crown type %s', (typeId) => {
+  test.prop([sceneOf(registry, typeId)])(
+    "T59.8 whatever it sees, a Crown never moves, serves, converts, morphs or spawns: it turns every Flag down, strikes the nearest foe in sight within its own reach for its own damage, and heals itself",
+    (scene) => {
+      const { unit, view } = behaviourInputs(registry, stateOf(registry, scene), scene.subjectId, scene.tick);
+      const { behavior } = registry[typeId]!;
+      const result = behavior.update(unit, view);
+      for (const field of ['moveIntent', 'leaveFlag', 'completeFlag', 'convertToNeutral', 'morph'] as const) expect(result[field], field).toBeUndefined();
+      for (const flag of view.flags) expect(behavior.considerFlag(unit, flag, view), `Flag ${flag.id}`).toBe(false);
+      const effects = result.effects ?? [];
+      const strikes = effects.flatMap((e) => (e.kind === 'damage' ? [e] : []));
+      const heals = effects.flatMap((e) => (e.kind === 'heal' ? [e] : []));
+      expect(strikes.length + heals.length, 'Effects but the strike and the heal').toBe(effects.length);
+      expect(heals.map((e) => e.target)).toEqual(unit.health < unit.maxHealth && view.tick % REGEN_TICKS === 0 ? [unit.id] : []);
+      const { damage, reach } = STRIKE[typeId as UnitTypeId];
+      const foes = nearestFoes(unit, view, reach);
+      expect(strikes).toHaveLength(foes.length === 0 ? 0 : 1);
+      if (strikes.length === 0) return;
+      expect(foes.map((f) => f.id)).toContain(strikes[0]!.target);
+      expect(strikes[0]!.amount).toBe(damage);
+    },
+  );
+});
+
+test('T59.8 the game registry has a crown type', () => {
+  expect(gameTypes.some((typeId) => registry[typeId]!.crown)).toBe(true);
 });
 
 test('T35.11 some game UnitType reads a forced morph from Tech state', () => {

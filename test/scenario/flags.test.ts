@@ -345,8 +345,14 @@ describe('ids', () => {
   });
 });
 
-/** What T44.4 runs over: `serveFlag` on its own, and every game UnitType's Behaviour, which serves through it. */
-const servants: [string, UnitTypeId | undefined][] = [['serveFlag', undefined], ...Object.values(UnitTypeId).map((id): [string, UnitTypeId] => [`game UnitType ${id}`, id])];
+/**
+ * The game registry without its Crown, which serves no Flag ([59]). With it in play, T44.4's lone faction would need a
+ * crown, and would then win at once.
+ */
+const { [UnitTypeId.Crown]: _crown, ...uncrowned } = gameUnitTypes;
+
+/** What T44.4 runs over: `serveFlag` on its own, and every game UnitType's Behaviour but the Crown's, which serve through it. */
+const servants: [string, string | undefined][] = [['serveFlag', undefined], ...Object.keys(uncrowned).map((id): [string, string] => [`game UnitType ${id}`, id])];
 
 describe.each(servants)('T44.4 serving a Flag: %s', (_, gameTypeId) => {
   const style = { fogCost: 1, dangerCost: 0, crowdCost: 0 };
@@ -364,7 +370,7 @@ describe.each(servants)('T44.4 serving a Flag: %s', (_, gameTypeId) => {
    * Behaviour logs, into `seen`, what it saw and returned while it served.
    */
   const servantOf = (seen: Seen[]): UnitType => {
-    const base = gameTypeId === undefined ? fixtureType('Servant', { behavior: { update: (unit, view) => serveFlag(unit, view, style) ?? {} } }) : gameUnitTypes[gameTypeId]!;
+    const base = gameTypeId === undefined ? fixtureType('Servant', { behavior: { update: (unit, view) => serveFlag(unit, view, style) ?? {} } }) : uncrowned[gameTypeId]!;
     return {
       ...base,
       sightRange: () => 14,
@@ -394,7 +400,7 @@ describe.each(servants)('T44.4 serving a Flag: %s', (_, gameTypeId) => {
     const rows = Array.from({ length: 10 }, (_, i) => (i === 8 && walled ? '........#.' : '..........'));
     const units = [at(servant.id, 1, cell(0, 0)), ...(onUnit ? [at('Post', 1, cell(8, 8))] : [])];
     // A game type may spawn or morph into the others ([35]); serveFlag alone runs on fixture types only (ADR 0013).
-    const types = { ...(gameTypeId === undefined ? {} : gameUnitTypes), Post: fixtureType('Post'), [servant.id]: servant };
+    const types = { ...(gameTypeId === undefined ? {} : uncrowned), Post: fixtureType('Post'), [servant.id]: servant };
     const match = createMatch(types, level(rows, 1, units), human(1), 0);
     match.step(inputs([1, [place(kind, onUnit ? 2 : cell(8, 8))]]));
     for (let t = 1; t < ticks; t++) match.step();

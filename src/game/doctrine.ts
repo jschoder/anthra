@@ -18,9 +18,9 @@ export interface DoctrineParam {
 }
 
 /**
- * Provisional game content, until Map ticket 54: every game UnitType's Doctrine has these parameters, and a parameter
- * name means the same thing in every type. `caution` makes units avoid fog and danger, give up a Flag sooner when
- * hurt, and turn Flags down when hurt.
+ * Provisional game content, until Map ticket 54: every game UnitType's Doctrine but the Crown's (empty) has these
+ * parameters, and a parameter name means the same thing in every type. `caution` makes units avoid fog and danger,
+ * give up a Flag sooner when hurt, and turn Flags down when hurt.
  */
 export const DOCTRINE_PARAMS = {
   caution: { default: 500, pushes: { fogCost: 1, dangerCost: 1, leaveFlag: 1, considerFlag: -1 } },

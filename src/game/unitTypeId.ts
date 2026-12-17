@@ -4,4 +4,5 @@ export enum UnitTypeId {
   Cube = 'Cube',
   Pyramid = 'Pyramid',
   D20 = 'D20',
+  Crown = 'Crown',
 }

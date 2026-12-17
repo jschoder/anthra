@@ -1,5 +1,6 @@
 import { fc } from '@fast-check/vitest';
 import type { PathStyle } from '../../src/sim/behaviour';
+import { NEUTRAL } from '../../src/sim/config';
 import { cell } from '../../src/sim/coords';
 import { FlagKind, FlagVolume } from '../../src/sim/flags';
 import type { SimState } from '../../src/sim/match';
@@ -60,28 +61,35 @@ const style = fc.record({ fogCost: fc.integer({ min: 1, max: 5000 }), dangerCost
 /**
  * A random scene for `registry` holding at least one unit of `typeId`, its subject: a Grid up to 6×6 with random
  * walls, up to 3 player factions, units of the registry's types at distinct walkable cell centres, a seed and a Tick.
+ * With a crown type in the registry, every player faction has exactly one crown, as a Level must ([59]): a crown
+ * subject is faction 1's, and every other player faction's crown stands on a random walkable Cell, in place of the unit
+ * drawn there. Player factions that find no such Cell are left out, and their units are Neutral.
  * On top of the Level, `stateOf` sets each unit's health, Traits, MoveIntent, MoveOutcome, integer UnitState fields
- * and Flag assignment, gives each player faction up to 3 Flags, and sets Tech state (a mix of plain data, the game's
- * `ascension` included) and Doctrine.
+ * and Flag assignment (none for a crown), gives each player faction up to 3 Flags, and sets Tech state (a mix of plain
+ * data, the game's `ascension` included) and Doctrine.
  */
-export const sceneOf = (registry: UnitTypeRegistry, typeId: string) =>
-  fc
+export const sceneOf = (registry: UnitTypeRegistry, typeId: string) => {
+  const crownType = Object.keys(registry).find((id) => registry[id]!.crown);
+  const subjectCrown = registry[typeId]!.crown === true;
+  return fc
     .record({ width: fc.integer({ min: 1, max: MAX_SIDE }), depth: fc.integer({ min: 1, max: MAX_SIDE }) })
     .chain(({ width, depth }) =>
       fc.record({
         width: fc.constant(width),
         depth: fc.constant(depth),
         walls: fc.array(fc.boolean(), { minLength: width * depth, maxLength: width * depth }),
-        playerFactions: fc.integer({ min: 0, max: 3 }),
+        playerFactions: fc.integer({ min: subjectCrown ? 1 : 0, max: 3 }),
         placements: fc.uniqueArray(
           fc.record({
             cell: fc.integer({ min: 0, max: width * depth - 1 }),
-            typeId: fc.constantFrom(...Object.keys(registry)),
+            typeId: fc.constantFrom(...Object.keys(registry).filter((id) => !registry[id]!.crown)),
             faction: fc.nat(3),
             heading: fc.integer({ min: 0, max: HEADING_STEPS - 1 }),
           }),
           { selector: (p) => p.cell, minLength: 1, maxLength: width * depth },
         ),
+        /** Per player faction 1..3: picks its crown's Cell among those left. */
+        crownPicks: fc.array(fc.nat(), { minLength: 3, maxLength: 3 }),
         subject: fc.nat(),
         seed: fc.integer({ min: 0, max: 0xffff_ffff }),
         tick: fc.integer({ min: 1, max: 1_000_000 }),
@@ -112,20 +120,33 @@ export const sceneOf = (registry: UnitTypeRegistry, typeId: string) =>
         doctrineDraw: fc.nat(TRAIT_MAX),
       }),
     )
-    .map(({ width, depth, walls, playerFactions, placements, subject, ...rest }): Scene => {
+    .map(({ width, depth, walls, playerFactions, placements, subject, crownPicks, ...rest }): Scene => {
       const subjectCell = placements[subject % placements.length]!.cell;
-      const placed = placements.filter((p) => p.cell === subjectCell || !walls[p.cell]);
       const rows = Array.from({ length: width }, (_, i) =>
         Array.from({ length: depth }, (_, j) => (walls[i * depth + j] && i * depth + j !== subjectCell ? '#' : '.')).join(''),
       );
-      const units = placed.map((p) => ({
-        typeId: p.cell === subjectCell ? typeId : p.typeId,
-        factionId: p.faction % (playerFactions + 1),
-        position: { x: 1000 * Math.floor(p.cell / depth) + 500, z: 1000 * (p.cell % depth) + 500 },
-        heading: p.heading,
-      }));
-      return { rows, playerFactions, units, subjectId: placed.findIndex((p) => p.cell === subjectCell) + 1, ...rest };
+      // Faction f's crown Cell, for each player faction f that needs one.
+      const crownCells = new Map<number, number>();
+      let factions = playerFactions;
+      for (let f = subjectCrown ? 2 : 1; crownType !== undefined && f <= factions; f++) {
+        const free = [...walls.keys()].filter((c) => !walls[c] && c !== subjectCell && !crownCells.has(c));
+        if (free.length === 0) factions = f - 1;
+        else crownCells.set(free[crownPicks[f - 1]! % free.length]!, f);
+      }
+      const centre = (c: number) => ({ x: 1000 * Math.floor(c / depth) + 500, z: 1000 * (c % depth) + 500 });
+      const factionOf = (p: (typeof placements)[number]) => {
+        if (p.cell === subjectCell && subjectCrown) return 1;
+        const f = p.faction % (playerFactions + 1);
+        return f <= factions ? f : NEUTRAL;
+      };
+      const placed = placements.filter((p) => p.cell === subjectCell || (!walls[p.cell] && !crownCells.has(p.cell)));
+      const units = [
+        ...placed.map((p) => ({ typeId: p.cell === subjectCell ? typeId : p.typeId, factionId: factionOf(p), position: centre(p.cell), heading: p.heading })),
+        ...[...crownCells].map(([c, f]) => ({ typeId: crownType, factionId: f, position: centre(c), heading: 0 })),
+      ];
+      return { rows, playerFactions: factions, units, subjectId: placed.findIndex((p) => p.cell === subjectCell) + 1, ...rest };
     });
+};
 
 /** Tech states: baseline, the game's `ascension` either way, or another record of plain data. */
 const techArbitrary = fc.oneof(
@@ -160,7 +181,8 @@ export function stateOf(registry: UnitTypeRegistry, scene: Scene): SimState {
     mutable.moveOutcome = draws.intent ? null : draws.outcome;
     mutable.state = Object.fromEntries(Object.entries(unit.state).map(([name, v]) => [name, Number.isSafeInteger(v) ? draws.stateValue : v]));
     const flag = faction.flags[draws.flag];
-    mutable.flagAssignment = flag && flag.anchor !== unit.id ? flag.id : null;
+    // Recruitment never asks a crown ([59]).
+    mutable.flagAssignment = flag && flag.anchor !== unit.id && !registry[unit.typeId]!.crown ? flag.id : null;
   });
   return state;
 }
